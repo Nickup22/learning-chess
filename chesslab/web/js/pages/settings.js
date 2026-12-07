@@ -4,6 +4,7 @@ import { installHelp, logout, refreshMe } from '../app.js';
 import { miniBoard } from '../board.js';
 import { icon } from '../icons.js';
 import { api } from '../net.js';
+import { PIECE_SETS, pieceSet, pieceURL } from '../pieces.js';
 import { app, BOARD_THEMES, settings } from '../state.js';
 import { confirmSheet, fill, h, segmented, sheet, timeAgo, toast, toggle } from '../ui.js';
 
@@ -16,14 +17,24 @@ export async function render(main, params, ctx) {
   const renderThemes = () => {
     fill(swatches, Object.entries(BOARD_THEMES).map(([key, t]) => h('button', {
       type: 'button', class: 'theme-swatch ' + (settings.get('theme') === key ? 'on' : ''),
-      onclick: () => { settings.set('theme', key); renderThemes(); },
+      onclick: () => { settings.set('theme', key); renderThemes(); renderSets(); },
     }, h('span', { class: 'sw', style: { background: `conic-gradient(${t.dark} 90deg, ${t.light} 90deg 180deg, ${t.dark} 180deg 270deg, ${t.light} 270deg) 0 0 / 50% 50%` } }), t.name)));
     fill(preview, miniBoard(PREVIEW, { lastMove: 'g1f3' }));
   };
   renderThemes();
+  const sets = h('div', { class: 'theme-swatches' });
+  const renderSets = () => {
+    const t = BOARD_THEMES[settings.get('theme')] || BOARD_THEMES.forest;
+    const squares = `linear-gradient(90deg, ${t.light} 33.3%, ${t.dark} 33.3% 66.7%, ${t.light} 66.7%)`;
+    fill(sets, Object.entries(PIECE_SETS).map(([key, s]) => h('button', {
+      type: 'button', class: 'theme-swatch piece-swatch ' + (pieceSet() === key ? 'on' : ''),
+      onclick: () => { settings.set('pieces', key); renderSets(); renderThemes(); },
+    }, h('span', { class: 'sw', style: { background: squares } }, ['N', 'q', 'P'].map((c) => h('i', { style: { backgroundImage: pieceURL(c, key) } }))), s.name)));
+  };
+  renderSets();
   const set = (key) => (v) => settings.set(key, v);
   main.append(
-    h('div', { class: 'card stack' }, h('h2', {}, 'Доска'), swatches, preview,
+    h('div', { class: 'card stack' }, h('h2', {}, 'Доска'), swatches, h('h3', {}, 'Фигуры'), sets, preview,
       toggle('Координаты на доске', settings.get('coords'), set('coords')),
       toggle('Показывать возможные ходы', settings.get('legalDots'), set('legalDots')),
       toggle('Всегда превращать пешку в ферзя', settings.get('autoQueen'), set('autoQueen'), 'Без меню выбора фигуры'),

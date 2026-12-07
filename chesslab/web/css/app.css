@@ -585,3 +585,5 @@ pre.code { background: var(--bg-2); border-radius: 10px; padding: 10px 12px; ove
 .theme-swatch { border: 2px solid transparent; border-radius: 12px; padding: 6px; background: var(--bg-2); cursor: pointer; display: flex; flex-direction: column; gap: 6px; align-items: center; font-weight: 800; font-size: .82rem; color: var(--text-dim); }
 .theme-swatch.on { border-color: var(--accent); color: var(--text); }
 .theme-swatch .sw { width: 100%; aspect-ratio: 1; border-radius: 8px; }
+.piece-swatch .sw { aspect-ratio: 3; display: flex; overflow: hidden; }
+.piece-swatch .sw i { flex: 1; background-size: 100% 100%; }

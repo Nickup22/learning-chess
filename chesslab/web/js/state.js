@@ -3,6 +3,7 @@
 const DEFAULTS = {
   sound: true,
   theme: 'forest',          // board colors
+  pieces: 'soft',           // piece set (pieces.js)
   coords: true,
   legalDots: true,
   animation: 200,           // ms; 0 = off

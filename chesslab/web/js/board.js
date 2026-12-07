@@ -54,6 +54,7 @@ export class Board {
     this.unsubscribe = watch ? settings.on((key) => {
       if (key === 'theme') this.applyTheme();
       if (key === 'coords') { this.showCoords = settings.get('coords'); this.renderCoords(); }
+      if (key === 'pieces') for (const el of this.pieces.values()) el.style.backgroundImage = pieceURL(el.dataset.piece);
     }) : () => {};
     this.renderCoords();
     this.bindPointer();
