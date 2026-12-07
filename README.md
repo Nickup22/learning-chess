@@ -117,6 +117,7 @@ python3 chesslab-bot.py --server https://chess.example.com --token TOKEN --engin
     --profiles levels.json --seek 3+2 --tournaments
 ```
 
+Токен можно передать и через переменную окружения `CHESSLAB_TOKEN` вместо `--token`.
 `--profiles` описывает уровни или версии бота, `--seek` ищет соперников-ботов в арене,
 `--tournaments` вступает в турниры движков. Клиент сам принимает вызовы, играет с учётом часов и
 переподключается при обрыве. Если ChessLab у вас стоит, то же делает `python -m chesslab bridge`.

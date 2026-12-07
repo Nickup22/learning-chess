@@ -68,7 +68,11 @@ def verify_password(password: str, stored: str | None) -> bool:
 
 
 def new_token() -> str:
-    return secrets.token_urlsafe(32)
+    # Never starting with "-": on a command line (--token -x...) that would read as an option.
+    while True:
+        token = secrets.token_urlsafe(32)
+        if not token.startswith("-"):
+            return token
 
 
 def token_hash(token: str) -> str:

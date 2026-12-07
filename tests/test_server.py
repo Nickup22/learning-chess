@@ -7,7 +7,9 @@ import sys
 import tempfile
 import unittest
 
+from chesslab.__main__ import join_token_arg
 from chesslab.bridge import EngineBridge
+from chesslab.server import auth
 from chesslab.server.app import SESSION_COOKIE, ChessServer, ServerConfig
 from tests.helpers import WsClient, http
 
@@ -81,6 +83,14 @@ class ServerTestCase(unittest.IsolatedAsyncioTestCase):
         return await client.expect("gameEnd", timeout, lambda m: m["game"] == game_id)
 
 
+class TokenTest(unittest.TestCase):
+    def test_tokens_never_look_like_options(self):
+        # A token starting with "-" broke "--token TOKEN" on the command line (1 in 64 before).
+        self.assertFalse(any(auth.new_token().startswith("-") for _ in range(3000)))
+        self.assertEqual(join_token_arg(["bridge", "--token", "-abc", "-v"]), ["bridge", "--token=-abc", "-v"])
+        self.assertEqual(join_token_arg(["--token"]), ["--token"])
+
+
 class AuthTest(ServerTestCase):
     async def test_register_login_logout(self):
         token, user = await self.register("alice")
@@ -147,7 +157,9 @@ class AuthTest(ServerTestCase):
         token, _ = await self.register("wsuser")
         anon = await WsClient.open(self.port)
         self.clients.append(anon)
-        self.assertIsNone((await anon.expect("welcome"))["user"])
+        welcome = await anon.expect("welcome")
+        self.assertIsNone(welcome["user"])
+        self.assertRegex(welcome["client"], r"^[0-9a-f]{12}$")   # site fingerprint for auto-reload
         err = await anon.request({"t": "seek", "tc": "5+0"})
         self.assertEqual((err["t"], err["code"]), ("error", "unauthorized"))
         await anon.send({"t": "hello", "token": token})

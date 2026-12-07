@@ -153,7 +153,7 @@ API-токен создаётся в настройках профиля или 
 
 | `t` | Поля | Когда |
 |---|---|---|
-| `welcome` | `protocol`, `server`, `user` (или `null`), `engine` | Сразу после подключения |
+| `welcome` | `protocol`, `server`, `user` (или `null`), `engine`, `client` (отпечаток файлов сайта: сменился — пора перезагрузить страницу) | Сразу после подключения |
 | `challenges` | `in: [Challenge]`, `out: [Challenge]` | После `welcome`, если пользователь вошёл |
 | `ongoing` | `games: [Game]` | После `welcome`: незаконченные партии. Пользователь сразу подписан на их комнаты. |
 | `lobby` | `seeks: [Seek]`, `online`, `games`, `live` | Подписчикам лобби |

@@ -43,4 +43,6 @@ export const app = {
   engine: null,      // the server's analysis engine name
   installPrompt: null,
   navDepth: null,    // depth of the current page in this tab's history (0 = where the tab started)
+  clientVersion: null, // fingerprint of the site's files when this page loaded (from welcome)
+  stale: false,      // the server has newer files: reload at the next page change
 };

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -37,6 +38,29 @@ from .tournaments import DEFAULT_ARENA_GAMES, TournamentDirector
 log = logging.getLogger("chesslab.server")
 
 WEB_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web")
+_web_stamp: tuple[float, str] = (0.0, "")
+
+
+def web_version() -> str:
+    """Fingerprint of the site's files. It changes when the site is updated (say, git pull), so an
+    app left open on a phone learns that it should reload. Recomputed at most every 10 seconds."""
+    global _web_stamp
+    now = time.monotonic()
+    if _web_stamp[1] and now - _web_stamp[0] < 10:
+        return _web_stamp[1]
+    digest = hashlib.sha1()
+    for root, dirs, files in os.walk(WEB_DIR):
+        dirs.sort()
+        for name in sorted(files):
+            try:
+                st = os.stat(os.path.join(root, name))
+            except OSError:
+                continue
+            digest.update(f"{os.path.relpath(os.path.join(root, name), WEB_DIR)}:{st.st_mtime_ns}:{st.st_size};".encode())
+    _web_stamp = (now, digest.hexdigest()[:12])
+    return _web_stamp[1]
+
+
 SESSION_COOKIE = "chesslab_session"
 SESSION_TTL = 30 * 24 * 3600
 OUTCOME_STATUS = {"checkmate": "mate", "stalemate": "stalemate", "insufficient": "insufficient",
@@ -1131,7 +1155,7 @@ class ChessServer:
         user = conn.user
         await conn.send({"t": "welcome", "protocol": PROTOCOL_VERSION, "server": f"chesslab/{__version__}",
                          "user": self.user_json(user, ratings=True, me=True) if user else None,
-                         "engine": self.review.name})
+                         "engine": self.review.name, "client": web_version()})
         if user is None:
             return
         self._lobby_dirty = True

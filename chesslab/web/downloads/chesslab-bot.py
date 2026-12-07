@@ -10,6 +10,7 @@ One file, standard library only (Python 3.8+). No need to install ChessLab itsel
 3. Run this script with the token and the path to your engine.
 
 Options:
+    --token TOKEN                  or set the CHESSLAB_TOKEN environment variable instead
     --option "Skill Level=5"       UCI option for the engine (repeatable)
     --profiles levels.json         levels/versions the bot offers, each with its own rating:
                                    [{"id": "fast", "name": "Быстрый", "options": {"Skill Level": 3}, "movetime": 200},
@@ -374,10 +375,23 @@ def ws_url(server):
     return "%s://%s%s" % (scheme, parts.netloc, parts.path.rstrip("/") + "/ws" if parts.path not in ("", "/") else "/ws")
 
 
+def join_token_arg(argv):
+    """'--token -abc' -> '--token=-abc': older tokens may begin with "-", which argparse
+    would take for an option."""
+    argv = list(argv)
+    for i, arg in enumerate(argv[:-1]):
+        if arg == "--token":
+            argv[i:i + 2] = ["--token=" + argv[i + 1]]
+            break
+    return argv
+
+
 def main():
     p = argparse.ArgumentParser(description="Connect a UCI engine to a ChessLab server as a bot.")
     p.add_argument("--server", required=True, help="site address, e.g. https://chess.example.com")
-    p.add_argument("--token", required=True, help="API token of the bot account")
+    token = os.environ.get("CHESSLAB_TOKEN")
+    p.add_argument("--token", required=not token, default=token,
+                   help="API token of the bot account (or the CHESSLAB_TOKEN environment variable)")
     p.add_argument("--engine", default="stockfish", help="engine command, e.g. ./my_engine or 'stockfish'")
     p.add_argument("--option", action="append", metavar="NAME=VALUE")
     p.add_argument("--profiles", metavar="FILE.json")
@@ -388,7 +402,7 @@ def main():
     p.add_argument("--seek-rated", action="store_true")
     p.add_argument("--tournaments", action="store_true")
     p.add_argument("-v", "--verbose", action="store_true")
-    args = p.parse_args()
+    args = p.parse_args(join_token_arg(sys.argv[1:]))
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO, format="%(asctime)s %(message)s")
     try:
         asyncio.run(Bot(args).run())

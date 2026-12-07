@@ -6,7 +6,7 @@ import unittest
 
 from chesslab.core.board import Board
 from chesslab.engine.__main__ import UciLoop
-from chesslab.engine.search import Searcher, choose_move, evaluate
+from chesslab.engine.search import MAX_LEVEL, Searcher, choose_move, evaluate
 from chesslab.uci import UciEngine, parse_info
 
 
@@ -100,7 +100,8 @@ class UciClientTest(unittest.TestCase):
 
     def test_builtin_engine_over_uci(self):
         async def main():
-            engine = await UciEngine.start("builtin", {"Level": 5})
+            # Full strength: the weaker levels blunder on purpose, mate in one included.
+            engine = await UciEngine.start("builtin", {"Level": MAX_LEVEL})
             try:
                 self.assertIn("Level", engine.options)
                 result = await engine.go("6k1/5ppp/8/8/8/8/8/R5K1 w - - 0 1", depth=3, timeout=20)

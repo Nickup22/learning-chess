@@ -111,6 +111,17 @@ def cmd_pgn(args) -> None:
     print(f"{good} games ok, {bad} with errors", file=sys.stderr)
 
 
+def join_token_arg(argv: list[str]) -> list[str]:
+    """'--token -abc' -> '--token=-abc': older tokens may begin with "-", which argparse
+    would take for an option."""
+    argv = list(argv)
+    for i, arg in enumerate(argv[:-1]):
+        if arg == "--token":
+            argv[i:i + 2] = ["--token=" + argv[i + 1]]
+            break
+    return argv
+
+
 def main(argv=None) -> None:
     parser = argparse.ArgumentParser(prog="chesslab", description="ChessLab: chess platform and engine lab")
     parser.add_argument("-v", "--verbose", action="store_true", help="debug logging")
@@ -181,7 +192,7 @@ def main(argv=None) -> None:
     p.add_argument("-o", "--output")
     p.set_defaults(func=cmd_pgn)
 
-    args = parser.parse_args(argv)
+    args = parser.parse_args(join_token_arg(sys.argv[1:] if argv is None else argv))
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     args.func(args)

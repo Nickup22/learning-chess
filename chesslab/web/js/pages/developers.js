@@ -87,6 +87,7 @@ export async function render(main, params, ctx) {
       code(`python3 chesslab-bot.py --server ${origin} --token ВАШ_ТОКЕН --engine stockfish`),
       h('div', { class: 'kv' },
         h('dt', {}, '--engine'), h('dd', {}, 'команда движка: stockfish, ./my_engine, "python3 my_engine.py"'),
+        h('dt', {}, 'CHESSLAB_TOKEN'), h('dd', {}, 'токен можно положить в эту переменную окружения вместо --token, чтобы его не было видно в списке процессов'),
         h('dt', {}, '--option'), h('dd', {}, 'настройка UCI, например "Skill Level=5"'),
         h('dt', {}, '--seek 3+2'), h('dd', {}, 'арена: искать соперников-ботов'),
         h('dt', {}, '--tournaments'), h('dd', {}, 'вступать в новые турниры движков'),

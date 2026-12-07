@@ -95,7 +95,20 @@ export function myGames() {
 
 // -- routing
 
+// The page module failed to load: most likely the site was updated under an open page and the
+// old and new files don't fit together. Reload once (not in a loop if it keeps failing).
+function reloadOnce() {
+  const last = Number(sessionStorage.getItem('chesslab-reloaded') || 0);
+  if (Date.now() - last < 60000) return false;
+  sessionStorage.setItem('chesslab-reloaded', String(Date.now()));
+  location.reload();
+  return true;
+}
+
 async function route() {
+  // The server was updated while this page stayed open: take the new version now, between pages,
+  // rather than in the middle of a game.
+  if (app.stale) { location.reload(); return; }
   const hash = location.hash || '#/';
   // Depth of this entry in the app's own history: 0 for the page the tab opened on.
   const st = history.state;
@@ -136,7 +149,13 @@ async function route() {
     return;
   }
   try {
-    const mod = await match[1]();
+    let mod;
+    try {
+      mod = await match[1]();
+    } catch (err) {
+      if (reloadOnce()) return;
+      throw err;
+    }
     if (current.token !== token) return;
     const cleanup = await mod.render(els.main, match[0].slice(1), ctx);
     if (current && current.token === token) current.cleanup = cleanup || null;
@@ -205,6 +224,10 @@ function bindSocket() {
   s.on('welcome', (msg) => {
     app.engine = msg.engine;
     if (msg.user) app.me = msg.user;
+    if (msg.client) {
+      if (app.clientVersion === null) app.clientVersion = msg.client;
+      else if (msg.client !== app.clientVersion) app.stale = true;
+    }
     renderNav();
   });
   s.on('ongoing', (msg) => {
