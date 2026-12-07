@@ -8,8 +8,10 @@ and a tapered piece-square-table evaluation.
 
 from __future__ import annotations
 
+import math
 import random
 import time
+from dataclasses import dataclass
 
 from ..core.board import BISHOP, BLACK, KING, KNIGHT, PAWN, QUEEN, ROOK, WHITE, Board, Move
 
@@ -150,6 +152,7 @@ class Searcher:
         self._node_limit = None
         self.killers = [[None, None] for _ in range(128)]
         self.history = [[0] * 64 for _ in range(64)]
+        self._quiesce_enabled = True
 
     def stop(self) -> None:
         self._stopped = True
@@ -297,6 +300,8 @@ class Searcher:
         if in_check:
             depth += 1
         if depth <= 0:
+            if not self._quiesce_enabled:
+                return evaluate(board)
             return self._quiesce(board, alpha, beta, ply, 0)
 
         # Mate distance pruning.
@@ -426,27 +431,131 @@ def score_to_uci(score: int) -> str:
     return f"cp {score}"
 
 
-# Strength levels: (max depth, root noise in centipawns, movetime cap in ms or None).
-LEVELS = {
-    0: (0, 0, None),        # random mover
-    1: (1, 250, 300),
-    2: (2, 100, 500),
-    3: (3, 40, 1000),
-    4: (5, 12, 2000),
-    5: (64, 0, None),       # full strength, clock-managed
+# -- strength levels -------------------------------------------------------------------
+#
+# Weak levels should lose the way people lose, not by playing random moves. Each root
+# move is scored by a shallow search, then a move is drawn at random with probability
+# falling off with its distance from the best score (a softmax with a temperature in
+# centipawns). On top of that comes a "careless move": now and then the level picks a
+# move by one-ply greed, grabbing material without looking at the reply - which is how
+# beginners hang pieces. Higher levels search deeper, cool down and stop being careless.
+
+
+@dataclass(frozen=True)
+class Style:
+    depth: int             # plies searched for every root move
+    quiesce: bool          # resolve captures at the horizon (sees simple recaptures)
+    temperature: float     # centipawns; 0 = always the best move
+    careless: float        # probability of a one-ply greedy move
+    movetime: int = 3000   # ms cap
+
+
+# Level -> Style; level 0 plays random moves and the top level is a full clock-managed search.
+LEVELS: dict[int, Style | None] = {
+    0: None,
+    1: Style(1, False, 200, 0.35),
+    2: Style(1, True, 200, 0.30),
+    3: Style(1, True, 150, 0.25),
+    4: Style(1, True, 100, 0.18),
+    5: Style(1, True, 70, 0.12),
+    6: Style(2, True, 120, 0.15),
+    7: Style(2, True, 90, 0.11),
+    8: Style(2, True, 70, 0.09),
+    9: Style(2, True, 55, 0.07),
+    10: Style(2, True, 42, 0.055),
+    11: Style(2, True, 32, 0.04),
+    12: Style(2, True, 24, 0.03),
+    13: Style(3, True, 18, 0.025),
+    14: Style(3, True, 12, 0.015),
+    15: Style(3, True, 6, 0.008),
+    16: Style(4, True, 0, 0.0, 1500),
+    17: None,
 }
+MAX_LEVEL = max(LEVELS)
+RANDOM_LEVEL = 0
 
 
-def choose_move(board: Board, level: int = 5, movetime: float | None = None, rng: random.Random | None = None,
-                searcher: Searcher | None = None, on_info=None, stop_event=None):
-    """Convenience: pick a move at a strength level. Returns (move, score, pv)."""
+def _score_root(searcher: "Searcher", board: Board, moves: list, depth: int, quiesce: bool) -> list:
+    """Full-window score of every root move at a fixed depth (side to move's POV)."""
+    searcher._quiesce_enabled = quiesce
+    scored = []
+    try:
+        for m in moves:
+            board.push(m)
+            try:
+                if depth <= 1 and not quiesce:
+                    s = -evaluate(board) if board.legal_moves() else (MATE if board.is_check() else 0)
+                else:
+                    s = -searcher._negamax(board, depth - 1, -INF, INF, 1, True)
+            finally:
+                board.pop()
+            scored.append((s, m))
+    finally:
+        searcher._quiesce_enabled = True
+    return scored
+
+
+def _greedy(board: Board, moves: list, rng: random.Random) -> Move:
+    """A careless move: whatever looks best one ply deep, without checking the reply."""
+    best, best_score = moves[0], -INF
+    for m in moves:
+        board.push(m)
+        s = -evaluate(board) + rng.gauss(0, 30)
+        board.pop()
+        if s > best_score:
+            best, best_score = m, s
+    return best
+
+
+def _sample(scored: list, temperature: float, rng: random.Random):
+    best = max(s for s, _ in scored)
+    if temperature <= 0:
+        top = [(s, m) for s, m in scored if s == best]
+        return rng.choice(top)
+    weights = [math.exp(-min(50.0, (best - s) / temperature)) for s, _ in scored]
+    return rng.choices(scored, weights=weights)[0]
+
+
+def choose_move(board: Board, level: int = MAX_LEVEL, movetime: float | None = None,
+                rng: random.Random | None = None, searcher: Searcher | None = None, on_info=None,
+                stop_event=None, depth: int = 64, nodes: int | None = None):
+    """Pick a move at a strength level. Returns (move, score, pv)."""
     rng = rng or random.Random()
-    depth, noise, cap = LEVELS.get(level, LEVELS[5])
-    if depth == 0:
-        moves = board.legal_moves()
-        return (rng.choice(moves) if moves else None), 0, []
-    if cap is not None:
-        movetime = min(movetime, cap) if movetime else cap
+    level = max(0, min(MAX_LEVEL, level))
     searcher = searcher or Searcher()
-    return searcher.search(board, depth=depth, movetime=movetime, noise=noise, rng=rng, on_info=on_info,
-                           stop_event=stop_event)
+    moves = board.legal_moves()
+    if not moves:
+        return None, (-MATE if board.is_check() else 0), []
+    if level == RANDOM_LEVEL:
+        return rng.choice(moves), 0, []
+    style = LEVELS[level]
+    if style is None:
+        return searcher.search(board, depth=depth, movetime=movetime, nodes=nodes, rng=rng, on_info=on_info,
+                               stop_event=stop_event)
+    if len(moves) == 1:
+        return moves[0], 0, [moves[0]]
+    if style.careless and rng.random() < style.careless:
+        move = _greedy(board, moves, rng)
+        return move, 0, [move]
+    cap = style.movetime if movetime is None else min(movetime, style.movetime)
+    searcher.nodes = 0
+    searcher._stopped = False
+    searcher._stop_event = stop_event
+    searcher._deadline = time.monotonic() + cap / 1000
+    searcher._node_limit = None
+    start = time.monotonic()
+    scored = None
+    for d in range(1, style.depth + 1):   # deepen while time allows; keep the last full pass
+        try:
+            scored = _score_root(searcher, board, moves, d, style.quiesce or d < style.depth)
+        except _Stop:
+            break
+        if time.monotonic() - start > cap / 1000 * 0.4:
+            break
+    if scored is None:
+        move = _greedy(board, moves, rng)
+        return move, 0, [move]
+    score, move = _sample(scored, style.temperature, rng)
+    if on_info is not None:
+        on_info(style.depth, score, searcher.nodes, time.monotonic() - start, [move])
+    return move, score, [move]

@@ -78,10 +78,15 @@ class Player:
     provisional: bool = False
     bot: bool = False
     title: str | None = None
+    profile: dict | None = None   # bot profile {"id", "name"} the bot plays this game with
+
+    @property
+    def profile_id(self) -> str:
+        return self.profile["id"] if self.profile else ""
 
     def to_json(self) -> dict:
         return {"id": self.id, "name": self.name, "rating": self.rating, "provisional": self.provisional,
-                "bot": self.bot, "title": self.title}
+                "bot": self.bot, "title": self.title, "profile": self.profile}
 
 
 def color_name(color: int | None) -> str | None:
@@ -94,8 +99,9 @@ def parse_color(name) -> int | None:
 
 class LiveGame:
     def __init__(self, game_id: str, white: Player, black: Player, tc: TimeControl | None, rated: bool,
-                 initial_fen: str = STARTING_FEN, created_at: float | None = None):
+                 initial_fen: str = STARTING_FEN, created_at: float | None = None, extra: dict | None = None):
         self.id = game_id
+        self.extra = dict(extra or {})   # assists, tournament, ... (stored as JSON)
         self.players = (white, black)
         self.tc = tc
         self.rated = rated
@@ -115,6 +121,8 @@ class LiveGame:
         self.result = "*"
         self.winner: int | None = None
         self.draw_offer: int | None = None
+        self.takeback_offer: int | None = None
+        self.eval_cache: dict[str, dict] = {}   # fen -> engine eval, for assists
         self.rating_diff: tuple[int, int] | None = None
         self.new_ratings: tuple[int, int] | None = None
         self.created_at = created_at or time.time()
@@ -142,6 +150,11 @@ class LiveGame:
     @property
     def finished(self) -> bool:
         return self.status != "started"
+
+    @property
+    def assists(self) -> bool:
+        """Hints, takebacks on demand and live evaluation (casual games against bots)."""
+        return bool(self.extra.get("assists"))
 
     def color_of(self, user_id: int | None) -> int | None:
         if user_id is None:
@@ -209,8 +222,26 @@ class LiveGame:
             self.clock_log.append(self.clock[color])
         if self.draw_offer is not None and self.draw_offer != color:
             self.draw_offer = None
+        self.takeback_offer = None
         self.turn_started = now
         return "ok", self.board.outcome(claim_draw=True)
+
+    def undo(self, plies: int, now: float | None = None) -> None:
+        """Take back the last plies (takeback). Clocks keep their current values."""
+        if not 0 < plies <= self.ply:
+            raise GameError("bad_request", "нечего отменять")
+        if self.clock_running:
+            self.clock[self.turn] = self.remaining(self.turn, now)
+        for _ in range(plies):
+            self.board.pop()
+            self.moves.pop()
+            self.sans.pop()
+            self.fens.pop()
+            if self.clock_log:
+                self.clock_log.pop()
+        self.turn_started = now or time.monotonic()
+        self.draw_offer = None
+        self.takeback_offer = None
 
     def finish(self, status: str, winner: int | None) -> None:
         if self.clock is not None and self.clock_running:
@@ -254,10 +285,13 @@ class LiveGame:
             "result": self.result,
             "winner": color_name(self.winner),
             "drawOffer": color_name(self.draw_offer),
+            "takebackOffer": color_name(self.takeback_offer),
             "legal": self.legal_moves(),
             "ratingDiff": ({"white": self.rating_diff[0], "black": self.rating_diff[1]}
                            if self.rating_diff else None),
             "createdAt": int(self.created_at * 1000),
+            "assists": self.assists,
+            "tournament": self.extra.get("tournament"),
         }
 
     def db_row(self) -> dict:
@@ -274,12 +308,16 @@ class LiveGame:
             "clock_black": self.clock[BLACK] if self.clock else None,
             "status": self.status, "result": self.result, "created_at": self.created_at,
             "updated_at": time.time(),
+            "white_profile": json.dumps(self.white.profile, ensure_ascii=False) if self.white.profile else None,
+            "black_profile": json.dumps(self.black.profile, ensure_ascii=False) if self.black.profile else None,
+            "extra": json.dumps(self.extra, ensure_ascii=False) if self.extra else None,
         }
 
     @classmethod
     def from_row(cls, row, white: Player, black: Player) -> "LiveGame":
         tc = TimeControl(row["tc_base"], row["tc_inc"]) if row["tc_base"] is not None else None
-        game = cls(row["id"], white, black, tc, bool(row["rated"]), row["initial_fen"], row["created_at"])
+        game = cls(row["id"], white, black, tc, bool(row["rated"]), row["initial_fen"], row["created_at"],
+                   row_extra(row))
         for uci in (row["moves"] or "").split():
             move = game.board.parse_uci(uci)
             game.sans.append(game.board.san(move))
@@ -296,6 +334,16 @@ class LiveGame:
 # -- stored games (database rows) ------------------------------------------------
 
 TERMINATION = {"timeout": "Time forfeit", "aborted": "Abandoned"}
+
+
+def row_profile(row, color: str) -> dict | None:
+    value = row[f"{color}_profile"] if f"{color}_profile" in row.keys() else None
+    return json.loads(value) if value else None
+
+
+def row_extra(row) -> dict:
+    value = row["extra"] if "extra" in row.keys() else None
+    return json.loads(value) if value else {}
 
 
 def row_to_json(row, analysis: dict | None = None) -> dict:
@@ -316,8 +364,10 @@ def row_to_json(row, analysis: dict | None = None) -> dict:
     data = {
         "id": row["id"],
         "source": row["source"],
-        "white": {"id": row["white_id"], "name": row["white_name"], "rating": row["white_rating"]},
-        "black": {"id": row["black_id"], "name": row["black_name"], "rating": row["black_rating"]},
+        "white": {"id": row["white_id"], "name": row["white_name"], "rating": row["white_rating"],
+                  "profile": row_profile(row, "white")},
+        "black": {"id": row["black_id"], "name": row["black_name"], "rating": row["black_rating"],
+                  "profile": row_profile(row, "black")},
         "tc": tc.to_json() if tc else None,
         "perf": row["perf"],
         "rated": bool(row["rated"]),
@@ -339,6 +389,8 @@ def row_to_json(row, analysis: dict | None = None) -> dict:
         "ratingDiff": diff,
         "createdAt": int(row["created_at"] * 1000),
         "endedAt": int(row["ended_at"] * 1000) if row["ended_at"] else None,
+        "assists": bool(row_extra(row).get("assists")),
+        "tournament": row_extra(row).get("tournament"),
     }
     if row["headers"]:
         data["headers"] = json.loads(row["headers"])
@@ -347,7 +399,8 @@ def row_to_json(row, analysis: dict | None = None) -> dict:
     return data
 
 
-def row_to_pgn(row, site: str = "", analysis: dict | None = None) -> str:
+def row_to_pgn(row, site: str = "", analysis: dict | None = None, event: str | None = None,
+               round_: str | None = None) -> str:
     """PGN text for a stored game, with clock and eval comments when available."""
     moves = (row["moves"] or "").split()
     if row["headers"]:
@@ -374,8 +427,16 @@ def row_to_pgn(row, site: str = "", analysis: dict | None = None) -> str:
         if row["white_diff"] is not None:
             headers["WhiteRatingDiff"] = f"{row['white_diff']:+d}"
             headers["BlackRatingDiff"] = f"{row['black_diff']:+d}"
+        for color, tag in (("white", "White"), ("black", "Black")):
+            profile = row_profile(row, color)
+            if profile:
+                headers[f"{tag}Profile"] = profile["name"]
         headers["TimeControl"] = tc
         headers["Termination"] = TERMINATION.get(row["status"], "Normal")
+        if event:
+            headers["Event"] = event
+        if round_:
+            headers["Round"] = round_
     headers["Result"] = row["result"]
     comments = {}
     clocks = (row["clock_log"] or "").split()

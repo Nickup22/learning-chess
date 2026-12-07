@@ -123,6 +123,70 @@ MIGRATIONS = [
         PRIMARY KEY (user_id, puzzle_id)
     );
     """,
+    # 2: bot profiles (one bot account, several levels/versions, each with its own rating),
+    #    admins and server settings
+    """
+    CREATE TABLE ratings_v2 (
+        user_id INTEGER NOT NULL REFERENCES users(id),
+        perf TEXT NOT NULL,
+        profile TEXT NOT NULL DEFAULT '',
+        rating REAL NOT NULL,
+        rd REAL NOT NULL,
+        vol REAL NOT NULL,
+        games INTEGER NOT NULL DEFAULT 0,
+        wins INTEGER NOT NULL DEFAULT 0,
+        losses INTEGER NOT NULL DEFAULT 0,
+        draws INTEGER NOT NULL DEFAULT 0,
+        updated_at REAL,
+        PRIMARY KEY (user_id, perf, profile)
+    );
+    INSERT INTO ratings_v2 (user_id, perf, profile, rating, rd, vol, games, wins, losses, draws, updated_at)
+        SELECT user_id, perf, '', rating, rd, vol, games, wins, losses, draws, updated_at FROM ratings;
+    DROP TABLE ratings;
+    ALTER TABLE ratings_v2 RENAME TO ratings;
+    CREATE INDEX ratings_perf ON ratings(perf, rating);
+    CREATE TABLE bot_profiles (
+        user_id INTEGER NOT NULL REFERENCES users(id),
+        pid TEXT NOT NULL,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        rating_hint INTEGER,
+        position INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (user_id, pid)
+    );
+    ALTER TABLE games ADD COLUMN white_profile TEXT;
+    ALTER TABLE games ADD COLUMN black_profile TEXT;
+    ALTER TABLE games ADD COLUMN extra TEXT;
+    ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0;
+    UPDATE users SET is_admin = 1 WHERE id = (
+        SELECT id FROM users WHERE is_bot = 0 AND password_hash IS NOT NULL ORDER BY created_at, id LIMIT 1);
+    CREATE TABLE settings (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+    );
+    """,
+    # 3: engine tournaments (entrants and pairings are small JSON lists)
+    """
+    CREATE TABLE tournaments (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        tc_base INTEGER,
+        tc_inc INTEGER,
+        rated INTEGER NOT NULL DEFAULT 0,
+        rounds INTEGER NOT NULL,
+        concurrency INTEGER NOT NULL DEFAULT 1,
+        openings INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL,
+        owner_id INTEGER,
+        created_at REAL NOT NULL,
+        started_at REAL,
+        ended_at REAL,
+        entrants TEXT NOT NULL DEFAULT '[]',
+        pairings TEXT NOT NULL DEFAULT '[]'
+    );
+    CREATE INDEX tournaments_status ON tournaments(status, created_at);
+    """,
 ]
 
 
@@ -161,11 +225,15 @@ class Database:
     # -- users -------------------------------------------------------------------
 
     def create_user(self, username: str, password_hash: str | None, is_bot: bool = False,
-                    builtin: bool = False, bio: str = "", title: str | None = None) -> int:
+                    builtin: bool = False, bio: str = "", title: str | None = None, is_admin: bool = False) -> int:
         cur = self.conn.execute(
-            "INSERT INTO users (username, password_hash, created_at, is_bot, builtin, bio, title) VALUES (?,?,?,?,?,?,?)",
-            (username, password_hash, time.time(), int(is_bot), int(builtin), bio, title))
+            """INSERT INTO users (username, password_hash, created_at, is_bot, builtin, bio, title, is_admin)
+               VALUES (?,?,?,?,?,?,?,?)""",
+            (username, password_hash, time.time(), int(is_bot), int(builtin), bio, title, int(is_admin)))
         return cur.lastrowid
+
+    def count_admins(self) -> int:
+        return self._one("SELECT COUNT(*) FROM users WHERE is_admin = 1 AND disabled = 0")[0]
 
     def get_user(self, user_id: int):
         return self._one("SELECT * FROM users WHERE id = ?", (user_id,))
@@ -174,7 +242,7 @@ class Database:
         return self._one("SELECT * FROM users WHERE username = ?", (username,))
 
     def update_user(self, user_id: int, **fields) -> None:
-        allowed = {"password_hash", "last_seen", "is_bot", "builtin", "title", "bio", "disabled"}
+        allowed = {"password_hash", "last_seen", "is_bot", "builtin", "title", "bio", "disabled", "is_admin"}
         keys = [k for k in fields if k in allowed]
         if keys:
             self.conn.execute(f"UPDATE users SET {', '.join(k + ' = ?' for k in keys)} WHERE id = ?",
@@ -192,32 +260,102 @@ class Database:
                          (user_id, user_id))[0]
 
     # -- ratings -------------------------------------------------------------------
+    # A rating belongs to (user, perf, profile); profile is '' except for bot profiles.
 
-    def get_rating(self, user_id: int, perf: str):
-        row = self._one("SELECT * FROM ratings WHERE user_id = ? AND perf = ?", (user_id, perf))
+    def get_rating(self, user_id: int, perf: str, profile: str = "", default: float | None = None,
+                   default_rd: float | None = None):
+        row = self._one("SELECT * FROM ratings WHERE user_id = ? AND perf = ? AND profile = ?",
+                        (user_id, perf, profile or ""))
         if row is None:
-            return {"perf": perf, "rating": DEFAULT_RATING, "rd": DEFAULT_RD, "vol": DEFAULT_VOL,
-                    "games": 0, "wins": 0, "losses": 0, "draws": 0, "updated_at": None}
+            return {"perf": perf, "profile": profile or "", "rating": default or DEFAULT_RATING,
+                    "rd": default_rd or DEFAULT_RD, "vol": DEFAULT_VOL, "games": 0, "wins": 0, "losses": 0,
+                    "draws": 0, "updated_at": None}
         return dict(row)
 
-    def get_ratings(self, user_id: int) -> dict:
-        return {row["perf"]: dict(row) for row in self._all("SELECT * FROM ratings WHERE user_id = ?", (user_id,))}
+    def get_ratings(self, user_id: int, profile: str = "") -> dict:
+        return {row["perf"]: dict(row) for row in
+                self._all("SELECT * FROM ratings WHERE user_id = ? AND profile = ?", (user_id, profile or ""))}
 
-    def save_rating(self, user_id: int, perf: str, glicko: Glicko, score: float | None) -> None:
+    def get_profile_ratings(self, user_id: int) -> dict:
+        """{profile: {perf: row}} for every profile of a user that has ratings."""
+        result: dict[str, dict] = {}
+        for row in self._all("SELECT * FROM ratings WHERE user_id = ?", (user_id,)):
+            result.setdefault(row["profile"], {})[row["perf"]] = dict(row)
+        return result
+
+    def save_rating(self, user_id: int, perf: str, glicko: Glicko, score: float | None, profile: str = "") -> None:
         win, loss, draw = (score == 1.0), (score == 0.0), (score == 0.5)
         self.conn.execute(
-            """INSERT INTO ratings (user_id, perf, rating, rd, vol, games, wins, losses, draws, updated_at)
-               VALUES (?,?,?,?,?,?,?,?,?,?)
-               ON CONFLICT(user_id, perf) DO UPDATE SET rating=excluded.rating, rd=excluded.rd, vol=excluded.vol,
-                 games=games+excluded.games, wins=wins+excluded.wins, losses=losses+excluded.losses,
-                 draws=draws+excluded.draws, updated_at=excluded.updated_at""",
-            (user_id, perf, glicko.rating, glicko.rd, glicko.vol, int(score is not None), int(win), int(loss),
-             int(draw), time.time()))
+            """INSERT INTO ratings (user_id, perf, profile, rating, rd, vol, games, wins, losses, draws, updated_at)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?)
+               ON CONFLICT(user_id, perf, profile) DO UPDATE SET rating=excluded.rating, rd=excluded.rd,
+                 vol=excluded.vol, games=games+excluded.games, wins=wins+excluded.wins,
+                 losses=losses+excluded.losses, draws=draws+excluded.draws, updated_at=excluded.updated_at""",
+            (user_id, perf, profile or "", glicko.rating, glicko.rd, glicko.vol, int(score is not None), int(win),
+             int(loss), int(draw), time.time()))
 
-    def leaderboard(self, perf: str, limit: int = 50):
-        return self._all(
-            """SELECT u.username, u.is_bot, u.title, r.* FROM ratings r JOIN users u ON u.id = r.user_id
-               WHERE r.perf = ? AND r.games > 0 AND u.disabled = 0 ORDER BY r.rating DESC LIMIT ?""", (perf, limit))
+    def leaderboard(self, perf: str, limit: int = 50, bots: bool | None = None):
+        sql = """SELECT u.username, u.is_bot, u.title, r.*, bp.name AS profile_name
+                 FROM ratings r JOIN users u ON u.id = r.user_id
+                 LEFT JOIN bot_profiles bp ON bp.user_id = r.user_id AND bp.pid = r.profile
+                 WHERE r.perf = ? AND r.games > 0 AND u.disabled = 0"""
+        args: list = [perf]
+        if bots is not None:
+            sql += " AND u.is_bot = ?"
+            args.append(int(bots))
+        return self._all(sql + " ORDER BY r.rating DESC LIMIT ?", args + [limit])
+
+    # -- bot profiles ----------------------------------------------------------------
+
+    def set_bot_profiles(self, user_id: int, profiles: list[dict]) -> None:
+        with self.transaction():
+            self.conn.execute("DELETE FROM bot_profiles WHERE user_id = ?", (user_id,))
+            for i, p in enumerate(profiles):
+                self.conn.execute(
+                    "INSERT INTO bot_profiles (user_id, pid, name, description, rating_hint, position) "
+                    "VALUES (?,?,?,?,?,?)",
+                    (user_id, p["id"], p["name"], p.get("description", ""), p.get("ratingHint"), i))
+
+    def bot_profiles(self, user_id: int):
+        return self._all("SELECT * FROM bot_profiles WHERE user_id = ? ORDER BY position", (user_id,))
+
+    def get_bot_profile(self, user_id: int, pid: str):
+        return self._one("SELECT * FROM bot_profiles WHERE user_id = ? AND pid = ?", (user_id, pid))
+
+    # -- tournaments -----------------------------------------------------------------
+
+    def save_tournament(self, row: dict) -> None:
+        keys = list(row)
+        self.conn.execute(
+            f"INSERT INTO tournaments ({', '.join(keys)}) VALUES ({', '.join('?' for _ in keys)}) "
+            f"ON CONFLICT(id) DO UPDATE SET {', '.join(k + ' = excluded.' + k for k in keys if k != 'id')}",
+            [row[k] for k in keys])
+
+    def get_tournament(self, tournament_id: str):
+        return self._one("SELECT * FROM tournaments WHERE id = ?", (tournament_id,))
+
+    def list_tournaments(self, statuses=None, limit: int = 50):
+        if statuses:
+            marks = ", ".join("?" for _ in statuses)
+            return self._all(f"SELECT * FROM tournaments WHERE status IN ({marks}) ORDER BY created_at DESC LIMIT ?",
+                             list(statuses) + [limit])
+        return self._all("SELECT * FROM tournaments ORDER BY created_at DESC LIMIT ?", (limit,))
+
+    def games_by_ids(self, ids: list[str]):
+        if not ids:
+            return []
+        marks = ", ".join("?" for _ in ids)
+        return self._all(f"SELECT * FROM games WHERE id IN ({marks})", ids)
+
+    # -- settings --------------------------------------------------------------------
+
+    def get_setting(self, key: str, default=None):
+        row = self._one("SELECT value FROM settings WHERE key = ?", (key,))
+        return json.loads(row["value"]) if row is not None else default
+
+    def set_setting(self, key: str, value) -> None:
+        self.conn.execute("INSERT INTO settings (key, value) VALUES (?, ?) "
+                          "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (key, json.dumps(value)))
 
     # -- tokens --------------------------------------------------------------------
 
@@ -243,6 +381,9 @@ class Database:
 
     def delete_token_hash(self, token_hash: str) -> None:
         self.conn.execute("DELETE FROM tokens WHERE token_hash = ?", (token_hash,))
+
+    def delete_user_tokens(self, user_id: int) -> None:
+        self.conn.execute("DELETE FROM tokens WHERE user_id = ?", (user_id,))
 
     def list_tokens(self, user_id: int, kind: str = "api"):
         return self._all("SELECT id, name, created_at, last_used FROM tokens WHERE user_id = ? AND kind = ? ORDER BY id",

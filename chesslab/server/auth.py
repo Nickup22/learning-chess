@@ -10,7 +10,7 @@ import secrets
 
 USERNAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{1,19}$")
 RESERVED_NAMES = {"admin", "administrator", "system", "server", "lobby", "anonymous", "guest", "chesslab",
-                  "moderator", "root", "bot", "null", "undefined", "me", "api"}
+                  "moderator", "root", "bot", "null", "undefined", "me", "api", "stockfish"}
 MIN_PASSWORD = 6
 MAX_PASSWORD = 256
 

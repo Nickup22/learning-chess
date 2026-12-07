@@ -112,6 +112,13 @@ def parse_info(line: str) -> Info | None:
     return info
 
 
+def uci_value(value) -> str:
+    """Option value as sent to the engine."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return str(value)
+
+
 def resolve_command(command) -> list[str]:
     """Accept "stockfish", "/path/engine --flag" or a list; "builtin" = our own engine."""
     if isinstance(command, (list, tuple)):
@@ -138,6 +145,8 @@ class UciEngine:
         self.options: dict[str, dict] = {}
         self._lock = asyncio.Lock()
         self._searching = False
+        self.job_options: dict[str, str] = {}   # per-job options currently set (see EnginePool)
+        self.broken = False                      # protocol state unknown: do not reuse
 
     @classmethod
     async def start(cls, command, options: dict | None = None, timeout: float = 15.0) -> "UciEngine":
@@ -209,12 +218,10 @@ class UciEngine:
             pass
 
     async def set_option(self, name: str, value) -> None:
-        if isinstance(value, bool):
-            value = "true" if value else "false"
         if value is None:
             await self._send(f"setoption name {name}")
         else:
-            await self._send(f"setoption name {name} value {value}")
+            await self._send(f"setoption name {name} value {uci_value(value)}")
 
     async def configure(self, options: dict) -> None:
         async with self._lock:
@@ -287,13 +294,36 @@ class UciEngine:
                                 res = on_info(info)
                                 if asyncio.iscoroutine(res):
                                     await res
+            except asyncio.CancelledError:
+                # Leave the process reusable: stop the search and consume its bestmove.
+                if not await self._abandon_search():
+                    self.broken = True
+                raise
+            except BaseException:
+                self.broken = True
+                raise
             finally:
                 self._searching = False
+
+    async def _abandon_search(self) -> bool:
+        async def drain():
+            await self._send("stop")
+            while not (await self._readline(2)).startswith("bestmove"):
+                pass
+        try:
+            await asyncio.wait_for(drain(), 3)
+            return True
+        except BaseException:  # noqa: BLE001 - includes a second cancellation
+            return False
 
     async def stop(self) -> None:
         """Ask a running search (e.g. infinite analysis) to finish."""
         if self._searching:
             await self._send("stop")
+
+    @property
+    def searching(self) -> bool:
+        return self._searching
 
     @property
     def running(self) -> bool:

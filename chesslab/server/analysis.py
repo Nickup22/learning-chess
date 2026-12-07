@@ -1,19 +1,46 @@
-"""Engine analysis of finished games: evaluations, accuracy, mistakes, and training positions."""
+"""Game review: engine evaluations, move classification, accuracy and training positions.
+
+Moves are classified like on chess.com, measured in expected points: the mover's
+winning chances (0..1, lichess model) with the engine's best move compared with the
+chances after the move that was played.
+
+    best        the engine's first choice
+    excellent   loses at most 0.02
+    good        loses at most 0.05
+    inaccuracy  loses at most 0.10
+    mistake     loses at most 0.20
+    blunder     loses more
+    book        a known opening position
+    forced      the only legal move
+    great       the only good move: the best move when the second best is much worse
+    brilliant   a good piece sacrifice: a best or excellent move that leaves material en prise
+    miss        a mistake or blunder that fails to punish the opponent's error without
+                making things worse than before it
+
+The first six thresholds follow the ones chess.com publishes. How chess.com finds
+brilliant and great moves is not public; the rules above are ours.
+"""
 
 from __future__ import annotations
 
 import asyncio
 import logging
 
-from ..core.board import BLACK, WHITE, Board
+from ..core.board import BLACK, KING, PAWN, WHITE, Board
+from ..openings import is_book, opening_of
 from ..rating import move_accuracy, win_percent
-from ..uci import EngineError, Score, UciEngine
+from ..uci import EngineError, Score
+from .engines import REVIEW, EngineService, EngineSpec
 
 log = logging.getLogger("chesslab.analysis")
 
-# Drops in winning percentage (mover's point of view) that mark a move.
-JUDGMENTS = (("blunder", 15.0), ("mistake", 10.0), ("inaccuracy", 5.0))
 MATE_CP = 10000
+CLASSES = ("brilliant", "great", "best", "excellent", "good", "book", "forced",
+           "inaccuracy", "mistake", "miss", "blunder")
+THRESHOLDS = (("excellent", 0.02), ("good", 0.05), ("inaccuracy", 0.10), ("mistake", 0.20))
+JUDGMENT_OF = {"inaccuracy": "inaccuracy", "mistake": "mistake", "blunder": "blunder", "miss": "mistake"}
+PIECE_VALUES = (0, 100, 300, 320, 500, 900, 0)
+BOOK_MAX_PLY = 40
 
 
 def eval_json(score: Score | None, turn: int) -> dict:
@@ -35,105 +62,232 @@ def eval_cp(entry: dict) -> int:
     return entry.get("cp", 0)
 
 
-class EngineConfig:
-    def __init__(self, command, options: dict | None = None, depth: int = 14, movetime: int | None = None,
-                 name: str = "engine"):
-        self.command = command
-        self.options = options or {}
-        self.depth = depth
-        self.movetime = movetime
-        self.name = name
+def expected(entry: dict | None, color: int) -> float:
+    """Expected points (0..1) for `color` from a White-POV eval entry."""
+    if entry is None:
+        return 0.5
+    sign = 1 if color == WHITE else -1
+    return win_percent(sign * eval_cp(entry)) / 100.0
 
-    async def start(self) -> UciEngine:
-        return await UciEngine.start(self.command, self.options)
+
+# -- material and sacrifices -----------------------------------------------------------
+
+def _value(piece: int) -> int:
+    return PIECE_VALUES[piece & 7]
+
+
+def exchange_gain(board: Board, square: int) -> int:
+    """Static exchange: material the side to move wins by capturing on `square`
+    with its least valuable pieces first (0 if capturing does not pay)."""
+    captures = [m for m in board.legal_moves() if m.to_sq == square]
+    if not captures:
+        return 0
+    move = min(captures, key=lambda m: _value(board.squares[m.from_sq]))
+    victim = board.squares[square]
+    if not victim:
+        return 0
+    if victim & 7 == KING:
+        return 0
+    board.push(move)
+    try:
+        gain = _value(victim) + (PIECE_VALUES[move.promotion] - 100 if move.promotion else 0) - exchange_gain(board, square)
+    finally:
+        board.pop()
+    return max(0, gain)
+
+
+def material_at_risk(board: Board) -> int:
+    """The most material the side to move can win right now by an exchange."""
+    targets = {m.to_sq for m in board.legal_moves() if board.squares[m.to_sq]}
+    return max((exchange_gain(board, sq) for sq in targets), default=0)
+
+
+def is_sacrifice(board: Board, uci: str) -> bool:
+    """Does the move (played from `board`) leave at least a piece's worth of material en prise?"""
+    move = board.parse_uci(uci)
+    moved = board.squares[move.from_sq]
+    if moved & 7 == PAWN and not move.promotion:
+        return False
+    taken = _value(board.squares[move.to_sq]) if board.squares[move.to_sq] else 0
+    board.push(move)
+    try:
+        if board.is_checkmate():
+            return False
+        risk = material_at_risk(board)
+    finally:
+        board.pop()
+    return risk - taken >= 200
+
+
+# -- classification ----------------------------------------------------------------------
+
+def classify(board: Board, uci: str, before: dict, after: dict, *, ply: int = 0, legal_count: int | None = None,
+             in_book: bool = False, opponent_loss: float = 0.0, earlier: dict | None = None) -> dict:
+    """Classify one move.
+
+    board: position before the move (left unchanged); before/after: White-POV evals of the
+    positions before and after it (before may carry "best" and "second" from MultiPV 2);
+    opponent_loss: expected points the opponent lost with the previous move;
+    earlier: eval before the opponent's previous move (to recognise a miss).
+    """
+    mover = board.turn
+    exp_best = expected(before, mover)
+    exp_after = expected(after, mover)
+    loss = max(0.0, exp_best - exp_after)
+    best = before.get("best")
+    legal_count = legal_count if legal_count is not None else len(board.legal_moves())
+
+    if uci == best:
+        cls = "best"
+    else:
+        cls = "blunder"
+        for name, limit in THRESHOLDS:
+            if loss <= limit:
+                cls = name
+                break
+    if legal_count == 1:
+        cls = "forced"
+    elif in_book and cls not in ("mistake", "blunder"):
+        cls = "book"   # theory, unless the "theory" simply loses (Fool's mate is a named line too)
+    else:
+        if cls in ("best", "excellent") and exp_after >= 0.45 and exp_best <= 0.97 and is_sacrifice(board, uci):
+            cls = "brilliant"
+        elif cls == "best" and before.get("second") is not None:
+            exp_second = expected(before["second"], mover)
+            if exp_best - exp_second >= 0.15 and exp_second <= 0.85:
+                cls = "great"
+        if cls in ("mistake", "blunder") and opponent_loss >= 0.10 and earlier is not None:
+            # The opponent erred and we let it go, but are no worse off than before their error.
+            if exp_after >= expected(earlier, mover) - 0.05:
+                cls = "miss"
+    return {"class": cls, "judgment": JUDGMENT_OF.get(cls), "loss": round(loss, 3),
+            "accuracy": round(move_accuracy(exp_best * 100, exp_after * 100), 1),
+            "winDrop": round(loss * 100, 1)}
 
 
 def summarize(moves: list[str], evals: list[dict], initial_fen: str) -> dict:
-    """Per-move judgments and per-side accuracy from a list of position evals (len = moves + 1)."""
+    """Per-move classification and per-side accuracy from position evals (len = moves + 1)."""
     board = Board(initial_fen)
+    fens = [board.fen()]
     per_move = []
-    sides = {WHITE: {"acc": [], "loss": [], "inaccuracy": 0, "mistake": 0, "blunder": 0},
-             BLACK: {"acc": [], "loss": [], "inaccuracy": 0, "mistake": 0, "blunder": 0}}
+    sides = {c: {"acc": [], "loss": [], "counts": dict.fromkeys(CLASSES, 0)} for c in (WHITE, BLACK)}
+    still_book = True
+    opponent_loss = 0.0
     for i, uci in enumerate(moves):
         mover = board.turn
-        sign = 1 if mover == WHITE else -1
-        before, after = evals[i], evals[i + 1]
-        cp_before, cp_after = sign * eval_cp(before), sign * eval_cp(after)
-        wp_before, wp_after = win_percent(cp_before), win_percent(cp_after)
-        drop = max(0.0, wp_before - wp_after)
-        accuracy = move_accuracy(wp_before, wp_after)
-        judgment = None
-        best = before.get("best")
-        if best != uci:
-            for name, threshold in JUDGMENTS:
-                if drop >= threshold:
-                    judgment = name
-                    break
+        move = board.parse_uci(uci)
+        board.push(move)
+        in_book = still_book and i < BOOK_MAX_PLY and is_book(board)
+        still_book = in_book
+        board.pop()
+        info = classify(board, uci, evals[i], evals[i + 1], ply=i, in_book=in_book, opponent_loss=opponent_loss,
+                        earlier=evals[i - 1] if i > 0 else None)
+        opponent_loss = info["loss"]
         side = sides[mover]
-        side["acc"].append(accuracy)
-        side["loss"].append(max(0, min(1000, cp_before) - max(-1000, min(1000, cp_after))))
-        if judgment:
-            side[judgment] += 1
-        per_move.append({"judgment": judgment, "accuracy": round(accuracy, 1), "winDrop": round(drop, 1)})
-        board.push(board.parse_uci(uci))
+        side["acc"].append(info["accuracy"])
+        sign = 1 if mover == WHITE else -1
+        cp_before = max(-1000, min(1000, sign * eval_cp(evals[i])))
+        cp_after = max(-1000, min(1000, sign * eval_cp(evals[i + 1])))
+        side["loss"].append(max(0, cp_before - cp_after))
+        side["counts"][info["class"]] += 1
+        per_move.append(info)
+        board.push(move)
+        fens.append(board.fen())
     summary = {}
     for color, name in ((WHITE, "white"), (BLACK, "black")):
         side = sides[color]
         n = len(side["acc"])
+        counts = side["counts"]
         summary[name] = {
             "accuracy": round(sum(side["acc"]) / n, 1) if n else None,
             "acpl": round(sum(side["loss"]) / n) if n else None,
-            "inaccuracies": side["inaccuracy"], "mistakes": side["mistake"], "blunders": side["blunder"],
+            "counts": counts,
+            "inaccuracies": counts["inaccuracy"], "mistakes": counts["mistake"] + counts["miss"],
+            "blunders": counts["blunder"],
         }
-    return {"moves": per_move, "summary": summary}
+    return {"moves": per_move, "summary": summary, "opening": opening_of(fens)}
 
 
-async def analyse_moves(config: EngineConfig, initial_fen: str, moves: list[str], progress=None) -> dict:
+def _line_san(board: Board, pv: list[str], limit: int = 10) -> list[str]:
+    out = []
+    b = board.copy()
+    for text in pv[:limit]:
+        try:
+            mv = b.parse_uci(text)
+        except ValueError:
+            break
+        out.append(b.san(mv))
+        b.push(mv)
+    return out
+
+
+def describe_position(board: Board, result) -> dict:
+    """Eval entry for a searched position: score, best move, PV and the second line if any."""
+    entry = eval_json(result.info.score, board.turn)
+    if result.bestmove:
+        try:
+            best = board.parse_uci(result.bestmove)
+            entry["best"] = best.uci()
+            entry["bestSan"] = board.san(best)
+            entry["pv"] = _line_san(board, result.info.pv)
+        except ValueError:
+            pass
+    second = result.lines.get(2)
+    if second is not None and second.score is not None and second.pv:
+        entry["second"] = eval_json(second.score, board.turn)
+        entry["secondMove"] = second.pv[0]
+    entry["depth"] = result.info.depth
+    return entry
+
+
+def terminal_entry(board: Board) -> dict | None:
+    outcome = board.outcome(claim_draw=False)
+    if outcome is None:
+        return None
+    if outcome.termination == "checkmate":
+        return {"mate": 0, "winner": "white" if outcome.winner == WHITE else "black"}
+    return {"cp": 0}
+
+
+class ReviewSettings:
+    def __init__(self, spec: EngineSpec, depth: int = 14, movetime: int | None = 3000, multipv: int = 2):
+        self.spec = spec
+        self.depth = depth
+        self.movetime = movetime
+        self.multipv = multipv
+
+    @property
+    def name(self) -> str:
+        return self.spec.name
+
+
+async def evaluate_position(engines: EngineService, settings: ReviewSettings, board: Board, priority: int,
+                            label: str, depth: int | None = None, movetime: int | None = None) -> dict:
+    entry = terminal_entry(board)
+    if entry is not None:
+        return entry
+    options = {"MultiPV": settings.multipv} if settings.multipv > 1 else {}
+    async with engines.engine(settings.spec, priority, label, options) as engine:
+        result = await engine.go(board.fen(), (), depth=depth or settings.depth,
+                                 movetime=movetime if movetime is not None else settings.movetime)
+    return describe_position(board, result)
+
+
+async def analyse_moves(engines: EngineService, settings: ReviewSettings, initial_fen: str, moves: list[str],
+                        progress=None, label: str = "review") -> dict:
     """Evaluate every position of a game. progress(done, total) may be a coroutine function."""
     board = Board(initial_fen)
     boards = [board.copy()]
     for uci in moves:
         board.push(board.parse_uci(uci))
         boards.append(board.copy())
-    engine = await config.start()
     evals = []
-    try:
-        for i, b in enumerate(boards):
-            outcome = b.outcome(claim_draw=False)
-            if outcome is not None:
-                if outcome.termination == "checkmate":
-                    entry = {"mate": 0, "winner": "white" if outcome.winner == WHITE else "black"}
-                else:
-                    entry = {"cp": 0}
-                evals.append(entry)
-            else:
-                kwargs = {"depth": config.depth}
-                if config.movetime:
-                    kwargs["movetime"] = config.movetime
-                result = await engine.go(initial_fen, moves[:i], **kwargs)
-                entry = eval_json(result.info.score, b.turn)
-                if result.bestmove:
-                    try:
-                        best = b.parse_uci(result.bestmove)
-                        entry["best"] = best.uci()
-                        entry["bestSan"] = b.san(best)
-                        pv = []
-                        pb = b.copy()
-                        for text in result.info.pv[:10]:
-                            mv = pb.parse_uci(text)
-                            pv.append(pb.san(mv))
-                            pb.push(mv)
-                        entry["pv"] = pv
-                    except ValueError:
-                        pass
-                entry["depth"] = result.info.depth
-                evals.append(entry)
-            if progress is not None:
-                res = progress(i + 1, len(boards))
-                if asyncio.iscoroutine(res):
-                    await res
-    finally:
-        await engine.quit()
+    for i, b in enumerate(boards):
+        evals.append(await evaluate_position(engines, settings, b, REVIEW, label))
+        if progress is not None:
+            res = progress(i + 1, len(boards))
+            if asyncio.iscoroutine(res):
+                await res
     data = {"evals": evals}
     data.update(summarize(moves, evals, initial_fen))
     return data
@@ -147,38 +301,52 @@ def mistake_positions(initial_fen: str, moves: list[str], data: dict) -> list[di
         info = data["moves"][i]
         before = data["evals"][i]
         mover = board.turn
-        if info["judgment"] in ("mistake", "blunder") and before.get("best") and before["best"] != uci:
-            sign = 1 if mover == WHITE else -1
-            if win_percent(sign * eval_cp(before)) >= 30:
+        cls = info.get("class") or info.get("judgment")
+        if cls in ("mistake", "blunder", "miss") and before.get("best") and before["best"] != uci:
+            if expected(before, mover) >= 0.30:
                 found.append({"ply": i, "fen": board.fen(), "best": before["best"], "played": uci,
-                              "color": mover, "judgment": info["judgment"]})
+                              "color": mover, "judgment": cls})
         board.push(board.parse_uci(uci))
     return found
 
 
 class AnalysisService:
-    """Runs game analyses in the background with limited parallelism."""
+    """Game reviews, one after another (or a few at a time), each position queued at low priority."""
 
-    def __init__(self, config: EngineConfig, max_parallel: int = 2):
-        self.config = config
-        self.semaphore = asyncio.Semaphore(max_parallel)
+    def __init__(self, engines: EngineService, settings: ReviewSettings, parallel: int = 1):
+        self.engines = engines
+        self.settings = settings
+        self.semaphore = asyncio.Semaphore(max(1, parallel))
         self.running: dict[str, asyncio.Task] = {}
+        self.waiting: list[str] = []
         self.progress: dict[str, tuple[int, int]] = {}
+
+    @property
+    def config(self) -> ReviewSettings:
+        return self.settings
 
     def is_running(self, game_id: str) -> bool:
         return game_id in self.running
 
-    def start(self, game_id: str, initial_fen: str, moves: list[str], on_progress, on_done) -> None:
+    def queue_position(self, game_id: str) -> int:
+        """0 = being analysed now, n = n-th in the queue."""
+        return self.waiting.index(game_id) + 1 if game_id in self.waiting else 0
+
+    def start(self, game_id: str, initial_fen: str, moves: list[str], on_progress, on_done) -> int:
         if game_id in self.running:
-            return
+            return self.queue_position(game_id)
 
         async def run():
             try:
                 async with self.semaphore:
+                    if game_id in self.waiting:
+                        self.waiting.remove(game_id)
+
                     async def progress(done, total):
                         self.progress[game_id] = (done, total)
                         await on_progress(game_id, done, total)
-                    data = await analyse_moves(self.config, initial_fen, moves, progress)
+                    data = await analyse_moves(self.engines, self.settings, initial_fen, moves, progress,
+                                               label=f"разбор {game_id}")
                 await on_done(game_id, data, None)
             except (EngineError, OSError, ValueError) as exc:
                 log.warning("analysis of %s failed: %s", game_id, exc)
@@ -186,9 +354,13 @@ class AnalysisService:
             finally:
                 self.running.pop(game_id, None)
                 self.progress.pop(game_id, None)
+                if game_id in self.waiting:
+                    self.waiting.remove(game_id)
 
         self.progress[game_id] = (0, len(moves) + 1)
+        self.waiting.append(game_id)
         self.running[game_id] = asyncio.create_task(run())
+        return self.queue_position(game_id)
 
     async def close(self) -> None:
         for task in list(self.running.values()):

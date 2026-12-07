@@ -13,7 +13,7 @@ import time
 
 from .. import __version__
 from ..core.board import STARTING_FEN, Board, IllegalMoveError, InvalidFenError, perft
-from .search import LEVELS, Searcher, choose_move, score_to_uci
+from .search import MAX_LEVEL, Searcher, choose_move, score_to_uci
 
 
 class UciLoop:
@@ -22,7 +22,7 @@ class UciLoop:
         self._lock = threading.Lock()
         self.board = Board()
         self.searcher = Searcher()
-        self.level = 5
+        self.level = MAX_LEVEL
         self.rng = random.Random()
         self.thread: threading.Thread | None = None
         self.stop_event = threading.Event()
@@ -45,7 +45,7 @@ class UciLoop:
         if cmd == "uci":
             self.send(f"id name ChessLab {__version__}")
             self.send("id author ChessLab contributors")
-            self.send(f"option name Level type spin default 5 min 0 max {max(LEVELS)}")
+            self.send(f"option name Level type spin default {MAX_LEVEL} min 0 max {MAX_LEVEL}")
             self.send("option name Seed type spin default 0 min 0 max 2147483647")
             self.send("uciok")
         elif cmd == "isready":
@@ -93,7 +93,10 @@ class UciLoop:
         value = " ".join(tokens[j + 1:])
         try:
             if name == "level":
-                self.level = max(0, min(max(LEVELS), int(value)))
+                level = max(0, min(MAX_LEVEL, int(value)))
+                if level != self.level:
+                    self.searcher.clear()  # weak levels store shallow scores in the table
+                self.level = level
             elif name == "seed":
                 self.rng = random.Random(int(value) or None)
         except ValueError:
@@ -156,12 +159,8 @@ class UciLoop:
         stop_event = self.stop_event = threading.Event()
 
         def work():
-            if level < 5:
-                move, _, _ = choose_move(board, level, movetime=movetime, rng=self.rng,
-                                         searcher=self.searcher, on_info=on_info, stop_event=stop_event)
-            else:
-                move, _, _ = self.searcher.search(board, depth=depth, movetime=movetime, nodes=nodes,
-                                                  on_info=on_info, rng=self.rng, stop_event=stop_event)
+            move, _, _ = choose_move(board, level, movetime=movetime, rng=self.rng, searcher=self.searcher,
+                                     on_info=on_info, stop_event=stop_event, depth=depth, nodes=nodes)
             if infinite:
                 stop_event.wait()
             self.send(f"bestmove {move.uci() if move else '0000'}")

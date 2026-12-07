@@ -5,6 +5,7 @@ import os
 import tempfile
 import unittest
 
+from chesslab.bridge import EngineBridge
 from chesslab.server.app import SESSION_COOKIE, ChessServer, ServerConfig
 from tests.helpers import WsClient, http
 
@@ -89,7 +90,7 @@ class AuthTest(ServerTestCase):
                              ({"username": "x", "password": "secret1"}, 400),
                              ({"username": "bad name", "password": "secret1"}, 400),
                              ({"username": "bobby", "password": "123"}, 400),
-                             ({"username": "RandomBot", "password": "secret1"}, 409)]:
+                             ({"username": "ChessLab", "password": "secret1"}, 400)]:
             with self.subTest(body=body):
                 res = await http(self.port, "POST", "/api/register", body)
                 self.assertEqual(res.status, status, res.text)
@@ -177,6 +178,41 @@ class RateLimitTest(ServerTestCase):
         self.assertEqual(error["code"], "rate_limited")
         # Moves still go through: a fast bot must not stall its games.
         await self.play(game["id"], [a, b], ["e2e4", "e7e5", "g1f3"])
+
+
+class AdminTest(ServerTestCase):
+    async def test_first_user_is_admin(self):
+        ta, alice = await self.register("alice")
+        tb, bob = await self.register("bob")
+        me_a = (await http(self.port, "GET", "/api/me", token=ta)).json()["user"]
+        me_b = (await http(self.port, "GET", "/api/me", token=tb)).json()["user"]
+        self.assertTrue(me_a["admin"])
+        self.assertFalse(me_b["admin"])
+        self.assertEqual((await http(self.port, "GET", "/api/admin/status", token=tb)).status, 403)
+        self.assertEqual((await http(self.port, "GET", "/api/admin/status")).status, 401)
+        status = (await http(self.port, "GET", "/api/admin/status", token=ta)).json()
+        self.assertGreaterEqual(status["engines"]["slots"], 1)
+        self.assertIn("memTotal", status["system"])
+        self.assertTrue(status["registration"])
+
+    async def test_settings_and_moderation(self):
+        ta, _ = await self.register("alice")
+        tb, _ = await self.register("bob")
+        res = await http(self.port, "POST", "/api/admin/settings", {"registration": False, "workers": 1}, token=ta)
+        self.assertEqual(res.status, 200)
+        self.assertFalse(res.json()["registration"])
+        self.assertEqual(res.json()["engines"]["slots"], 1)
+        res = await http(self.port, "POST", "/api/register", {"username": "carol", "password": "secret1"})
+        self.assertEqual(res.status, 403)
+        stats = (await http(self.port, "GET", "/api/stats")).json()
+        self.assertFalse(stats["registration"])
+        res = await http(self.port, "POST", "/api/admin/users/bob", {"disabled": True}, token=ta)
+        self.assertTrue(res.json()["disabled"])
+        self.assertEqual((await http(self.port, "GET", "/api/me", token=tb)).json()["user"], None)
+        res = await http(self.port, "POST", "/api/login", {"username": "bob", "password": "secret1"})
+        self.assertEqual(res.status, 401)
+        res = await http(self.port, "POST", "/api/admin/users/alice", {"admin": False}, token=ta)
+        self.assertEqual(res.status, 400)   # an admin cannot lock themselves out
 
 
 class GameFlowTest(ServerTestCase):
@@ -298,10 +334,14 @@ class GameFlowTest(ServerTestCase):
         ta, _ = await self.register("human")
         h = await self.ws(ta)
         bots = (await http(self.port, "GET", "/api/bots")).json()
-        self.assertIn("RandomBot", [bot["name"] for bot in bots])
-        await h.send({"t": "challenge", "to": "RandomBot", "tc": "5+0", "color": "white"})
+        chesslab = next(bot for bot in bots if bot["name"] == "ChessLab")
+        self.assertTrue(chesslab["hosted"])
+        self.assertEqual(chesslab["profiles"][0]["id"], "0")
+        await h.send({"t": "challenge", "to": "ChessLab", "profile": "0", "tc": "5+0", "color": "white"})
         game = (await h.expect("gameStart"))["game"]
-        self.assertEqual(game["black"]["name"], "RandomBot")
+        self.assertEqual(game["black"]["name"], "ChessLab")
+        self.assertEqual(game["black"]["profile"], {"id": "0", "name": "Случайные ходы"})
+        self.assertTrue(game["assists"])
         await h.send({"t": "move", "game": game["id"], "move": "e2e4"})
         reply = await h.expect("gameMove", timeout=20, pred=lambda m: m["ply"] == 2)
         self.assertEqual(reply["turn"], "white")
@@ -310,6 +350,133 @@ class GameFlowTest(ServerTestCase):
         await h.expect("drawDeclined", timeout=20)  # bots decline early draws
         await h.send({"t": "resign", "game": game["id"]})
         self.assertEqual((await self.game_end(h, game["id"]))["result"], "0-1")
+        stored = (await http(self.port, "GET", f"/api/games/{game['id']}")).json()
+        self.assertEqual(stored["black"]["profile"]["id"], "0")
+
+    async def test_bot_profiles_and_ratings(self):
+        ta, _ = await self.register("human")
+        h = await self.ws(ta)
+        err = await h.request({"t": "challenge", "to": "ChessLab", "profile": "99", "tc": "5+0"})
+        self.assertEqual(err["code"], "bad_profile")
+        # Default profile when none is given.
+        await h.send({"t": "challenge", "to": "ChessLab", "tc": "5+0", "rated": True, "color": "white"})
+        game = (await h.expect("gameStart"))["game"]
+        self.assertTrue(game["rated"])
+        self.assertFalse(game["assists"])          # no help in rated games
+        profile = game["black"]["profile"]["id"]
+        self.assertEqual(game["black"]["rating"], next(
+            p["ratingHint"] for p in (await http(self.port, "GET", "/api/users/ChessLab")).json()["profiles"]
+            if p["id"] == profile))                # a fresh profile starts at its hint
+        await h.send({"t": "move", "game": game["id"], "move": "e2e4"})
+        await h.expect("gameMove", timeout=20, pred=lambda m: m["ply"] == 2)
+        await h.send({"t": "resign", "game": game["id"]})
+        end = await self.game_end(h, game["id"])
+        self.assertIsNotNone(end["ratingDiff"])
+        user = (await http(self.port, "GET", "/api/users/ChessLab")).json()
+        rated = next(p for p in user["profiles"] if p["id"] == profile)
+        self.assertEqual(rated["ratings"]["blitz"]["games"], 1)
+        top = (await http(self.port, "GET", "/api/leaderboard/blitz?who=bots")).json()
+        self.assertEqual(top[0]["profile"]["id"], profile)
+
+    async def test_external_bot_profiles(self):
+        tb, _ = await self.register("MyEngine")
+        res = await http(self.port, "POST", "/api/account/bot", {}, token=tb)
+        self.assertEqual(res.status, 200)
+        bot = await self.ws(tb)
+        reply = await bot.request({"t": "botProfiles", "profiles": [
+            {"id": "gpt-6-high", "name": "GPT-6 · high", "ratingHint": 1800}, {"id": "gpt-5-low", "name": "GPT-5"}]})
+        self.assertEqual([p["id"] for p in reply["profiles"]], ["gpt-6-high", "gpt-5-low"])
+        bad = await bot.request({"t": "botProfiles", "profiles": [{"id": "bad id!"}]})
+        self.assertEqual(bad["code"], "bad_profiles")
+        ta, _ = await self.register("human")
+        h = await self.ws(ta)
+        sent = await h.request({"t": "challenge", "to": "MyEngine", "profile": "gpt-5-low", "tc": "3+2"})
+        self.assertEqual(sent["challenge"]["dest"]["profile"]["name"], "GPT-5")
+        incoming = await bot.expect("challenge")
+        self.assertEqual(incoming["challenge"]["dest"]["profile"]["id"], "gpt-5-low")
+        await bot.send({"t": "acceptChallenge", "challenge": incoming["challenge"]["id"]})
+        game = (await h.expect("gameStart"))["game"]
+        bot_color = "white" if game["white"]["name"] == "MyEngine" else "black"
+        self.assertEqual(game[bot_color]["profile"]["id"], "gpt-5-low")
+
+    async def test_bridge_plays_with_profiles(self):
+        tb, _ = await self.register("Bridged")
+        self.assertEqual((await http(self.port, "POST", "/api/account/bot", {}, token=tb)).status, 200)
+        bridge = EngineBridge(f"ws://127.0.0.1:{self.port}/ws", tb, "builtin", movetime=50, profiles=[
+            {"id": "weak", "name": "Слабый", "options": {"Level": 1}},
+            {"id": "random", "name": "Случайный", "options": {"Level": 0}}])
+        task = asyncio.create_task(bridge.run())
+        try:
+            for _ in range(100):
+                user = (await http(self.port, "GET", "/api/users/Bridged")).json()
+                if user.get("profiles"):
+                    break
+                await asyncio.sleep(0.05)
+            self.assertEqual([p["id"] for p in user["profiles"]], ["weak", "random"])
+            ta, _ = await self.register("human")
+            h = await self.ws(ta)
+            await h.send({"t": "challenge", "to": "Bridged", "profile": "random", "tc": None, "color": "white"})
+            game = (await h.expect("gameStart", timeout=10))["game"]
+            self.assertEqual(game["black"]["profile"]["name"], "Случайный")
+            await h.send({"t": "move", "game": game["id"], "move": "e2e4"})
+            await h.expect("gameMove", timeout=20, pred=lambda m: m["ply"] == 2)
+            await h.send({"t": "takeback", "game": game["id"]})   # an external bot is asked, and says no
+            await h.expect("takebackDeclined", timeout=10)
+        finally:
+            await bridge.close()
+            await asyncio.gather(task, return_exceptions=True)
+
+    async def test_takeback_and_assists_against_bot(self):
+        ta, _ = await self.register("human")
+        h = await self.ws(ta)
+        await h.send({"t": "challenge", "to": "ChessLab", "profile": "0", "tc": None, "color": "white"})
+        game = (await h.expect("gameStart"))["game"]
+        gid = game["id"]
+        hint = await h.request({"t": "assist", "game": gid, "kind": "hint"}, timeout=30)
+        self.assertIn(hint["move"], game["legal"])
+        await h.send({"t": "move", "game": gid, "move": "e2e4"})
+        await h.expect("gameMove", timeout=20, pred=lambda m: m.get("game") == gid and m["ply"] == 2)
+        threat = await h.request({"t": "assist", "game": gid, "kind": "threat"}, timeout=30)
+        self.assertEqual(threat["kind"], "threat")
+        review = await h.request({"t": "assist", "game": gid, "kind": "review"}, timeout=30)
+        self.assertEqual((review["ply"], review["move"]), (0, "e2e4"))
+        self.assertIn(review["class"], ("book", "best", "excellent", "good"))
+        await h.send({"t": "takeback", "game": gid})
+        back = await h.expect("takeback", timeout=10)
+        self.assertEqual(back["plies"], 2)
+        self.assertEqual(back["state"]["moves"], [])
+        await h.send({"t": "move", "game": gid, "move": "d2d4"})
+        await h.expect("gameMove", timeout=20, pred=lambda m: m.get("game") == gid and m["ply"] == 2)
+
+    async def test_takeback_between_people(self):
+        ta, _ = await self.register("alice")
+        tb, _ = await self.register("bob")
+        a, b = await self.ws(ta), await self.ws(tb)
+        game = await self.start_game(a, b, "bob", tc="5+3")
+        gid = game["id"]
+        await self.play(gid, [a, b], ["e2e4", "e7e5"])
+        no_help = await a.request({"t": "assist", "game": gid, "kind": "hint"})
+        self.assertEqual(no_help["code"], "no_assists")
+        await a.send({"t": "takeback", "game": gid})
+        offer = await b.expect("takebackOffer")
+        self.assertEqual(offer["by"], "white")
+        await b.send({"t": "takeback", "game": gid, "accept": False})
+        await a.expect("takebackDeclined")
+        await a.send({"t": "takeback", "game": gid})
+        await b.expect("takebackOffer")
+        await b.send({"t": "takeback", "game": gid, "accept": True})
+        back = await a.expect("takeback")
+        self.assertEqual((back["plies"], back["state"]["moves"]), (2, []))
+        self.assertEqual(back["state"]["turn"], "white")
+
+    async def test_no_takeback_in_rated_games(self):
+        ta, _ = await self.register("alice")
+        tb, _ = await self.register("bob")
+        a, b = await self.ws(ta), await self.ws(tb)
+        game = await self.start_game(a, b, "bob", tc="5+3", rated=True)
+        await self.play(game["id"], [a, b], ["e2e4", "e7e5"])
+        err = await a.request({"t": "takeback", "game": game["id"]})
+        self.assertEqual(err["code"], "takeback_rated")
 
     async def test_restore_after_restart(self):
         ta, _ = await self.register("alice")
@@ -330,6 +497,84 @@ class GameFlowTest(ServerTestCase):
         self.assertEqual(ongoing["games"][0]["moves"], ["e2e4", "c7c5", "g1f3"])
         await b.send({"t": "move", "game": game["id"], "move": "d7d6"})
         self.assertEqual((await b.expect("gameMove"))["san"], "d6")
+
+
+class ArenaTest(ServerTestCase):
+    async def wait_tournament(self, tid: str, status: str, timeout: float = 120.0) -> dict:
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        while True:
+            data = (await http(self.port, "GET", f"/api/tournaments/{tid}")).json()
+            if data["status"] == status:
+                return data
+            if loop.time() > deadline:
+                self.fail(f"tournament stuck: {data['status']} {data['played']}/{data['planned']}")
+            await asyncio.sleep(0.2)
+
+    async def test_roundrobin_of_hosted_profiles(self):
+        ta, _ = await self.register("organizer")
+        tb, _ = await self.register("stranger")
+        res = await http(self.port, "POST", "/api/tournaments",
+                         {"name": "Лестница", "kind": "roundrobin", "tc": None, "rounds": 1, "concurrency": 2},
+                         token=ta)
+        self.assertEqual(res.status, 201, res.text)
+        tid = res.json()["id"]
+        denied = await http(self.port, "POST", f"/api/tournaments/{tid}/join", {"bot": "ChessLab", "profile": "0"},
+                            token=tb)
+        self.assertEqual(denied.status, 400)     # only the organiser adds the server's bots
+        for pid in ("0", "1", "2"):
+            res = await http(self.port, "POST", f"/api/tournaments/{tid}/join", {"bot": "ChessLab", "profile": pid},
+                             token=ta)
+            self.assertEqual(res.status, 200, res.text)
+        self.assertEqual(res.json()["planned"], 3)
+        watcher = await self.ws(ta)
+        snapshot = await watcher.request({"t": "subscribe", "room": f"tournament:{tid}"})
+        self.assertEqual(snapshot["tournament"]["status"], "open")
+        res = await http(self.port, "POST", f"/api/tournaments/{tid}/start", {}, token=ta)
+        self.assertEqual(res.status, 200, res.text)
+        data = await self.wait_tournament(tid, "finished")
+        self.assertEqual(data["played"], 3)
+        self.assertEqual(sum(s["score"] for s in data["standings"]), 3.0)
+        self.assertTrue(all(p["status"] == "done" for p in data["pairings"]))
+        update = await watcher.expect("tournament", pred=lambda m: m["tournament"]["status"] == "finished")
+        self.assertEqual(update["tournament"]["id"], tid)
+        pgn = (await http(self.port, "GET", f"/api/tournaments/{tid}/pgn")).text
+        self.assertEqual(pgn.count('[Event "Лестница"]'), 3)
+        self.assertIn('[WhiteProfile "', pgn)
+        listing = (await http(self.port, "GET", "/api/tournaments")).json()
+        self.assertEqual(listing["recent"][0]["id"], tid)
+
+    async def test_external_bots_join_and_seek(self):
+        ta, _ = await self.register("organizer")
+        bots = []
+        for name in ("EngineA", "EngineB"):
+            token, _ = await self.register(name)
+            await http(self.port, "POST", "/api/account/bot", {}, token=token)
+            bots.append(await self.ws(token))
+        res = await http(self.port, "POST", "/api/tournaments", {"kind": "gauntlet", "tc": "1+0", "rounds": 2},
+                         token=ta)
+        tid = res.json()["id"]
+        for bot in bots:
+            note = await bot.expect("tournamentOpen")
+            self.assertEqual(note["tournament"]["id"], tid)
+            joined = await bot.request({"t": "joinTournament", "tournament": tid})
+            self.assertEqual(joined["t"], "tournament")
+        human_join = await http(self.port, "POST", f"/api/tournaments/{tid}/join", {}, token=ta)
+        self.assertEqual(human_join.status, 400)   # people do not play engine tournaments
+        await http(self.port, "POST", f"/api/tournaments/{tid}/start", {}, token=ta)
+        start = await bots[0].expect("gameStart", timeout=10)
+        self.assertEqual(start["game"]["tournament"], tid)
+        await http(self.port, "POST", f"/api/tournaments/{tid}/cancel", {}, token=ta)
+        data = (await http(self.port, "GET", f"/api/tournaments/{tid}")).json()
+        self.assertEqual(data["status"], "canceled")
+
+        # The arena: bots looking for bot opponents by themselves.
+        for bot in bots:
+            added = await bot.request({"t": "seek", "tc": "3+2"})
+            self.assertEqual(added["pool"], "bots")
+        game = (await bots[0].expect("gameStart", timeout=10, pred=lambda m: not m["game"].get("tournament")))
+        names = {game["game"]["white"]["name"], game["game"]["black"]["name"]}
+        self.assertEqual(names, {"EngineA", "EngineB"})
 
 
 class SocialTest(ServerTestCase):

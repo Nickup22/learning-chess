@@ -23,6 +23,7 @@ class Seek:
     rated: bool
     color: str = "random"                      # random | white | black
     rating_range: tuple[int, int] | None = None  # absolute bounds for the opponent's rating
+    profile: dict | None = None                # bot seeks: the profile the bot plays as
     id: str = field(default_factory=lambda: new_id(6))
     created: float = field(default_factory=time.monotonic)
 
@@ -50,7 +51,7 @@ class Seek:
 
     def to_json(self) -> dict:
         return {"id": self.id, "user": {"id": self.user_id, "name": self.username, "rating": self.rating,
-                                        "provisional": self.provisional},
+                                        "provisional": self.provisional, "profile": self.profile},
                 "tc": self.tc.to_json() if self.tc else None, "rated": self.rated, "color": self.color,
                 "perf": self.perf}
 
@@ -71,7 +72,7 @@ class SeekPool:
     def add(self, seek: Seek) -> Seek:
         mine = [s for s in self.seeks.values() if s.user_id == seek.user_id]
         for s in mine:
-            if s.tc == seek.tc and s.rated == seek.rated:
+            if s.tc == seek.tc and s.rated == seek.rated and s.profile == seek.profile:
                 return s  # already seeking this exact game
         if len(mine) >= MAX_SEEKS_PER_USER:
             oldest = min(mine, key=lambda s: s.created)
@@ -130,6 +131,9 @@ class Challenge:
     color: str = "random"   # the challenger's color: random | white | black
     fen: str | None = None
     rematch_of: str | None = None
+    dest_profile: dict | None = None        # profile the challenged bot is asked to play
+    challenger_profile: dict | None = None  # profile of a challenging bot
+    assists: bool = False                   # hints and takebacks (casual games against bots)
     id: str = field(default_factory=lambda: new_id(8))
     created: float = field(default_factory=time.time)
 
@@ -140,9 +144,9 @@ class Challenge:
     def to_json(self) -> dict:
         return {"id": self.id,
                 "challenger": {"id": self.challenger_id, "name": self.challenger_name,
-                               "rating": self.challenger_rating},
-                "dest": {"id": self.dest_id, "name": self.dest_name},
+                               "rating": self.challenger_rating, "profile": self.challenger_profile},
+                "dest": {"id": self.dest_id, "name": self.dest_name, "profile": self.dest_profile},
                 "tc": self.tc.to_json() if self.tc else None, "rated": self.rated, "color": self.color,
-                "fen": self.fen, "rematchOf": self.rematch_of,
+                "fen": self.fen, "rematchOf": self.rematch_of, "assists": self.assists,
                 "perf": self.tc.perf if self.tc else "correspondence",
                 "createdAt": int(self.created * 1000)}

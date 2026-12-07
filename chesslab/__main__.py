@@ -30,7 +30,7 @@ def cmd_serve(args) -> None:
     config = ServerConfig(host=args.host, port=args.port, db_path=args.db, stockfish=stockfish,
                           extra_bots=extra, builtin_bots=not args.no_builtin_bots,
                           analysis_depth=args.analysis_depth, secure_cookies=args.secure_cookies,
-                          public_url=args.public_url, allow_registration=not args.closed)
+                          public_url=args.public_url, allow_registration=not args.closed, workers=args.workers)
     try:
         asyncio.run(run_server(config))
     except KeyboardInterrupt:
@@ -43,14 +43,19 @@ def cmd_engine(args) -> None:
 
 
 def cmd_bridge(args) -> None:
-    from .bridge import EngineBridge
+    from .bridge import EngineBridge, load_profiles
     options = {}
     for item in args.option or []:
         name, _, value = item.partition("=")
         options[name.strip()] = value.strip()
+    try:
+        profiles = load_profiles(args.profiles) if args.profiles else None
+    except (OSError, ValueError) as exc:
+        sys.exit(f"cannot read profiles: {exc}")
     bridge = EngineBridge(args.url, args.token, args.engine, options, accept=args.accept,
                           max_games=args.max_games, challenge=args.challenge, challenge_tc=args.tc,
-                          challenge_rated=args.rated, movetime=args.movetime)
+                          challenge_rated=args.rated, movetime=args.movetime, profiles=profiles,
+                          seek=args.seek, seek_rated=args.seek_rated, tournaments=args.tournaments)
     try:
         asyncio.run(bridge.run())
     except KeyboardInterrupt:
@@ -118,6 +123,7 @@ def main(argv=None) -> None:
     p.add_argument("--bot", action="append", metavar="NAME=COMMAND", help="extra bot played by a UCI engine")
     p.add_argument("--no-builtin-bots", action="store_true")
     p.add_argument("--analysis-depth", type=int, default=14)
+    p.add_argument("--workers", type=int, help="CPU cores for engine searches (default: all but one)")
     p.add_argument("--secure-cookies", action="store_true", help="set when served over HTTPS")
     p.add_argument("--public-url", default="", help="external URL, used in PGN Site tags")
     p.add_argument("--closed", action="store_true", help="disable registration")
@@ -134,6 +140,10 @@ def main(argv=None) -> None:
     p.add_argument("--accept", choices=["all", "casual", "rated", "none"], default="all")
     p.add_argument("--max-games", type=int, default=2)
     p.add_argument("--movetime", type=int, help="fixed ms per move instead of clock management")
+    p.add_argument("--profiles", metavar="FILE.json", help="levels/versions the bot offers (see bridge.py)")
+    p.add_argument("--seek", action="append", metavar="TC", help="arena: look for bot opponents, e.g. 3+2")
+    p.add_argument("--seek-rated", action="store_true", help="arena games are rated")
+    p.add_argument("--tournaments", action="store_true", help="join engine tournaments automatically")
     p.add_argument("--challenge", metavar="USER", help="challenge this user (and rematch after each game)")
     p.add_argument("--tc", default="3+2", help="time control for --challenge")
     p.add_argument("--rated", action="store_true")

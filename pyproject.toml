@@ -24,4 +24,4 @@ version = { attr = "chesslab.__version__" }
 include = ["chesslab*"]
 
 [tool.setuptools.package-data]
-chesslab = ["web/*.html", "web/css/*", "web/js/*"]
+chesslab = ["web/*.html", "web/css/*", "web/js/*", "data/*.tsv"]
