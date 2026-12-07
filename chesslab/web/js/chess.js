@@ -1,5 +1,6 @@
 // Small chess helpers for the client. The server owns the rules (legal moves, SAN, FEN);
-// here we only read positions for display: piece placement, material, captured pieces.
+// here we only read positions for display (piece placement, material, captured pieces) and
+// offer candidate premoves, which the server's legal moves confirm later.
 
 import { pieceURL } from './pieces.js';
 
@@ -65,6 +66,72 @@ export function material(fen, initialFen = START_FEN) {
     for (let i = 0; i < Math.max(0, (start.w[t] || 0) - w); i++) captured.black.push(t.toUpperCase());
   }
   return { captured, advantage: score };
+}
+
+const KNIGHT_STEPS = [[1, 2], [2, 1], [2, -1], [1, -2], [-1, -2], [-2, -1], [-2, 1], [-1, 2]];
+const KING_STEPS = [[1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1], [0, -1], [1, -1]];
+const DIAGONALS = [[1, 1], [1, -1], [-1, 1], [-1, -1]];
+const LINES = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+const RAYS = { b: DIAGONALS, r: LINES, q: [...DIAGONALS, ...LINES] };
+
+// Moves `color` could choose while the opponent is still thinking (premoves), as UCI strings.
+// Only the piece's own geometry and the pieces standing now count: whether the move is legal
+// is decided when the opponent has moved, against the server's list of legal moves.
+// A pawn may aim diagonally at an empty square: the opponent may put a piece there.
+export function premoveDests(fen, color) {
+  const squares = parsePlacement(fen);
+  const white = color === 'white';
+  const own = (p) => p && (p === p.toUpperCase()) === white;
+  const out = [];
+  for (let from = 0; from < 64; from++) {
+    const piece = squares[from];
+    if (!own(piece)) continue;
+    const type = piece.toLowerCase();
+    const file = from & 7, rank = from >> 3;
+    const at = (df, dr) => {
+      const f = file + df, r = rank + dr;
+      return f >= 0 && f < 8 && r >= 0 && r < 8 ? r * 8 + f : -1;
+    };
+    const add = (to) => {
+      const uci = squareName(from) + squareName(to);
+      if (type === 'p' && (to >> 3) === (white ? 7 : 0)) for (const p of 'qnrb') out.push(uci + p);
+      else out.push(uci);
+    };
+    if (type === 'p') {
+      const dir = white ? 1 : -1;
+      const one = at(0, dir);
+      if (one >= 0 && !squares[one]) {
+        add(one);
+        const two = at(0, 2 * dir);
+        if (rank === (white ? 1 : 6) && two >= 0 && !squares[two]) add(two);
+      }
+      for (const df of [-1, 1]) {
+        const to = at(df, dir);
+        if (to >= 0 && !own(squares[to])) add(to);
+      }
+    } else if (type === 'n' || type === 'k') {
+      for (const [df, dr] of type === 'n' ? KNIGHT_STEPS : KING_STEPS) {
+        const to = at(df, dr);
+        if (to >= 0 && !own(squares[to])) add(to);
+      }
+      const home = white ? 4 : 60;    // castling from the starting square: the server will check the rights
+      if (type === 'k' && from === home) {
+        for (const [rookAt, to] of [[home + 3, home + 2], [home - 4, home - 2]]) {
+          if (squares[rookAt] === (white ? 'R' : 'r')) add(to);
+        }
+      }
+    } else {
+      for (const [df, dr] of RAYS[type]) {
+        for (let k = 1; k < 8; k++) {
+          const to = at(df * k, dr * k);
+          if (to < 0 || own(squares[to])) break;
+          add(to);
+          if (squares[to]) break;
+        }
+      }
+    }
+  }
+  return out;
 }
 
 const SAN_PIECE = /^([KQRBN])/;

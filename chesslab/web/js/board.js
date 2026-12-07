@@ -16,16 +16,19 @@ function div(cls) {
 }
 
 export class Board {
-  constructor(container, { orientation = 'white', onMove = null, interactive = true, coords = null, watch = true } = {}) {
+  constructor(container, { orientation = 'white', onMove = null, onPremove = null, interactive = true, coords = null, watch = true } = {}) {
     this.container = container;
     this.orientation = orientation;
     this.onMove = onMove;
+    this.onPremove = onPremove;    // (uci) a premove was chosen; (null) the player cancelled it
     this.interactive = interactive;
     this.showCoords = coords ?? settings.get('coords');
     this.placement = new Array(64).fill(null);
     this.pieces = new Map();       // square index -> element
     this.dests = new Map();        // from square name -> [uci]
     this.movableColor = null;
+    this.premoveMode = false;      // moves are premoves: reported, not played on the board
+    this.premove = null;           // the pending premove (UCI) to show
     this.selected = null;          // square index
     this.lastMove = null;
     this.checkSquare = null;
@@ -162,8 +165,9 @@ export class Board {
     this.placement = next;
   }
 
-  setMovable(color, dests) {
+  setMovable(color, dests, { premove = false } = {}) {
     this.movableColor = color;
+    this.premoveMode = Boolean(color && premove);
     this.dests = new Map();
     for (const uci of dests || []) {
       const from = uci.slice(0, 2);
@@ -230,6 +234,12 @@ export class Board {
     this.renderHighlights();
   }
 
+  setPremove(uci) {     // UCI or null
+    if ((uci || null) === this.premove) return;
+    this.premove = uci || null;
+    this.renderHighlights();
+  }
+
   renderCoords() {
     this.coordsEl.replaceChildren();
     if (!this.showCoords) return;
@@ -262,6 +272,10 @@ export class Board {
       hl.push(this.square(squareIndex(this.lastMove.slice(2, 4)), 'last'));
     }
     if (this.checkSquare) hl.push(this.square(squareIndex(this.checkSquare), 'check'));
+    if (this.premove) {
+      hl.push(this.square(squareIndex(this.premove.slice(0, 2)), 'premove'));
+      hl.push(this.square(squareIndex(this.premove.slice(2, 4)), 'premove'));
+    }
     for (const m of this.marks) hl.push(this.square(squareIndex(m.square), m.cls));
     const dots = [];
     if (this.selected !== null) {
@@ -352,6 +366,7 @@ export class Board {
       }
       if (!this.canMoveFrom(sq)) {
         if (this.selected !== null) { this.selected = null; this.renderHighlights(); }
+        if (this.premove && this.onPremove) this.onPremove(null);   // a tap elsewhere cancels the premove
         return;
       }
       e.preventDefault();
@@ -466,6 +481,12 @@ export class Board {
   }
 
   commit(uci, dragged) {
+    if (this.premoveMode) {      // the position stays: the page plays the move when its turn comes
+      this.selected = null;
+      this.renderHighlights();
+      if (this.onPremove) this.onPremove(uci);
+      return;
+    }
     this.applyMove(uci, { animate: !dragged });
     if (this.onMove) this.onMove(uci);
   }

@@ -31,6 +31,8 @@ export async function render(main, params, ctx) {
         segmented([[0, 'Нет'], [120, 'Быстро'], [200, 'Обычно'], [320, 'Плавно']], settings.get('animation'), set('animation')))),
     h('div', { class: 'card stack' }, h('h2', {}, 'Игра'),
       toggle('Звуки', settings.get('sound'), set('sound')),
+      toggle('Премувы', settings.get('premoves'), set('premoves'),
+        'Ход заранее, пока думает соперник: сыграется сразу после его хода, если будет возможен'),
       toggle('Подтверждать сдачу', settings.get('confirmResign'), set('confirmResign')),
       toggle('Шкала оценки в партиях с ботами', settings.get('assistEval'), set('assistEval'), 'Только в товарищеских партиях с помощью'),
       toggle('Оценивать мои ходы в партиях с ботами', settings.get('assistReview'), set('assistReview'), 'Значок «лучший», «неточность», «зевок» сразу после хода')),

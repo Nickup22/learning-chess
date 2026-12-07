@@ -8,6 +8,7 @@ const DEFAULTS = {
   animation: 200,           // ms; 0 = off
   autoQueen: false,
   confirmResign: true,
+  premoves: true,           // choose a move while the opponent thinks; it plays when the turn comes
   assistEval: false,        // eval bar in games against bots
   assistReview: true,       // classify my moves right after I play them (games against bots)
 };

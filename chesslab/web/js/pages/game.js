@@ -1,7 +1,7 @@
 // A live (or finished) game: board, clocks, moves, offers, assists against bots and the result.
 
 import { Board } from '../board.js';
-import { kingSquare, material, moveNumber, sanNode, START_FEN } from '../chess.js';
+import { kingSquare, material, moveNumber, premoveDests, sanNode, START_FEN } from '../chess.js';
 import { classBadge, CLASSES, explain } from '../classes.js';
 import { icon } from '../icons.js';
 import { api } from '../net.js';
@@ -28,6 +28,7 @@ export async function render(main, [id], ctx) {
   let hintStage = { ply: -1, step: 0 };
   const reviews = new Map();    // ply -> review reply (assist)
   let offer = null;             // {kind: 'draw'|'takeback'}
+  let premove = null;           // UCI chosen while the opponent thinks; played when our turn comes
   let resultShown = false;
   let wakeLock = null;
   let timer = null;
@@ -87,6 +88,7 @@ export async function render(main, [id], ctx) {
   const opponentIsBot = () => myColor && game[opponentColor()].bot;
   const assistsOn = () => live() && game.assists && myColor && opponentIsBot();
   const shownPly = () => (viewPly === null ? game.moves.length : viewPly);
+  const canPremove = () => viewPly === null && live() && myColor && game.turn !== myColor && settings.get('premoves');
 
   function setGame(g) {
     game = g;
@@ -112,6 +114,7 @@ export async function render(main, [id], ctx) {
     renderStatus();
     renderActions();
     renderEval();
+    playPremove();
   }
 
   function renderBoard(animate) {
@@ -123,7 +126,10 @@ export async function render(main, [id], ctx) {
     const check = /[+#]$/.test(san) ? kingSquare(fen, checkColor) : null;
     board.setPosition(fen, { lastMove, check, animate });
     const movable = viewPly === null && live() && myColor && game.turn === myColor;
-    board.setMovable(movable ? myColor : null, movable ? game.legal : []);
+    if (movable) board.setMovable(myColor, game.legal);
+    else if (canPremove()) board.setMovable(myColor, premoveDests(fen, myColor), { premove: true });
+    else board.setMovable(null, []);
+    board.setPremove(viewPly === null ? premove : null);
     const review = ply > 0 ? reviews.get(ply - 1) : null;
     board.setBadge(review && review.class ? { square: review.move.slice(2, 4), cls: review.class } : null);
     board.setArrows([]);
@@ -209,8 +215,15 @@ export async function render(main, [id], ctx) {
       statusLine.classList.add('attention');
       fill(statusLine, game.moves.length < 2 && game.tc ? 'Ваш ход — на первый ход 30 секунд' : 'Ваш ход');
     } else {
-      fill(statusLine, opponentIsBot() ? [h('span', { class: 'spinner', style: { width: '16px', height: '16px' } }), 'Бот думает…'] : 'Ход соперника');
+      fill(statusLine, opponentIsBot() ? [h('span', { class: 'spinner', style: { width: '16px', height: '16px' } }), 'Бот думает…'] : 'Ход соперника',
+        premove ? h('button', { class: 'btn btn-small btn-secondary premove-chip', title: 'Отменить премув', onclick: () => setPremove(null) },
+          `Премув ${premoveText(premove)}`, icon('close')) : null);
     }
+  }
+
+  function premoveText(uci) {
+    const promo = { q: ' ферзь', r: ' ладья', b: ' слон', n: ' конь' }[uci[4]] || '';
+    return `${uci.slice(0, 2)}–${uci.slice(2, 4)}${promo}`;
   }
 
   function action(ic, label, onclick, { on = false, disabled = false, attention = false } = {}) {
@@ -312,8 +325,31 @@ export async function render(main, [id], ctx) {
     renderEval();
   }
 
-  async function onMove(uci) {
+  function onMove(uci) {
     if (!live() || viewPly !== null) return;
+    sendMove(uci);
+  }
+
+  function setPremove(uci) {
+    premove = uci;
+    board.setPremove(viewPly === null ? premove : null);
+    renderStatus();
+  }
+
+  // Our turn has come: play the premove if it is still legal, otherwise drop it and say why.
+  function playPremove() {
+    if (!premove || !live() || !myColor || game.turn !== myColor) return;
+    const uci = premove;
+    setPremove(null);
+    if (!game.legal.includes(uci)) {
+      toast(`Премув ${premoveText(uci)} отменён: после хода соперника он невозможен`, { timeout: 2500 });
+      return;
+    }
+    if (viewPly === null) board.applyMove(uci);
+    sendMove(uci);
+  }
+
+  async function sendMove(uci) {
     hintStage = { ply: -1, step: 0 };
     board.setArrows([]);
     board.setMarks([]);
@@ -408,6 +444,13 @@ export async function render(main, [id], ctx) {
       items.push(['flag', game.moves.length < 2 ? 'Прервать партию' : 'Сдаться', resign, true]);
     }
     items.push(['flip', 'Перевернуть доску', flip, true]);
+    items.push(['lightning', settings.get('premoves') ? 'Выключить премувы' : 'Включить премувы', () => {
+      settings.set('premoves', !settings.get('premoves'));
+      if (!settings.get('premoves')) premove = null;
+      renderBoard(false);
+      renderStatus();
+      toast(settings.get('premoves') ? 'Премувы включены: ходите, пока думает соперник' : 'Премувы выключены', { iconName: 'lightning', timeout: 2000 });
+    }, live() && myColor]);
     items.push(['chat', 'Чат партии', openChat, true]);
     items.push([settings.get('sound') ? 'mute' : 'sound', settings.get('sound') ? 'Выключить звук' : 'Включить звук',
       () => settings.set('sound', !settings.get('sound')), true]);
@@ -514,6 +557,7 @@ export async function render(main, [id], ctx) {
     else coach.classList.add('hidden');
     evalScore = null;
     renderEval(true);
+    playPremove();
   }
 
   function onGameEnd(m) {
@@ -525,6 +569,7 @@ export async function render(main, [id], ctx) {
     }
     setClock(m.clock ? { ...m.clock, running: false } : null);
     offer = null;
+    premove = null;
     renderOffer();
     renderAll();
     sound.end();
@@ -539,6 +584,7 @@ export async function render(main, [id], ctx) {
     for (const ply of [...reviews.keys()]) if (ply >= game.moves.length) reviews.delete(ply);
     viewPly = null;
     offer = null;
+    premove = null;
     hintStage = { ply: -1, step: 0 };
     coach.classList.add('hidden');
     renderOffer();
@@ -570,7 +616,7 @@ export async function render(main, [id], ctx) {
   }
   setGame(g);
   fill(main, root);
-  board = new Board(boardHolder, { orientation: myColor || 'white', onMove });
+  board = new Board(boardHolder, { orientation: myColor || 'white', onMove, onPremove: setPremove });
   renderAll(false);
   if (game.drawOffer && myColor && game.drawOffer !== myColor) { offer = { kind: 'draw' }; renderOffer(); }
   if (game.takebackOffer && myColor && game.takebackOffer !== myColor) { offer = { kind: 'takeback' }; renderOffer(); }
