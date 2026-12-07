@@ -452,6 +452,12 @@ class Database:
             "INSERT OR REPLACE INTO analysis (game_id, engine, depth, data, created_at) VALUES (?,?,?,?,?)",
             (game_id, engine, depth, json.dumps(data, separators=(",", ":")), time.time()))
 
+    def analysed_ids(self, ids: list[str]) -> set[str]:
+        if not ids:
+            return set()
+        marks = ", ".join("?" for _ in ids)
+        return {r["game_id"] for r in self._all(f"SELECT game_id FROM analysis WHERE game_id IN ({marks})", ids)}
+
     def get_analysis(self, game_id: str):
         row = self._one("SELECT * FROM analysis WHERE game_id = ?", (game_id,))
         if row is None:

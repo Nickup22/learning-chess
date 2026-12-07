@@ -1,7 +1,9 @@
 """End-to-end tests: a real ChessServer on a random port, driven over HTTP and WebSocket."""
 
 import asyncio
+import json
 import os
+import sys
 import tempfile
 import unittest
 
@@ -215,6 +217,67 @@ class AdminTest(ServerTestCase):
         self.assertEqual(res.status, 400)   # an admin cannot lock themselves out
 
 
+class ServerBotsTest(ServerTestCase):
+    def write_bots(self, data) -> None:
+        with open(os.path.join(self.tmp.name, "bots.json"), "w", encoding="utf-8") as fh:
+            fh.write(data if isinstance(data, str) else json.dumps(data))
+
+    async def test_bots_file_and_admin_edits(self):
+        admin, _ = await self.register("admin1")
+        self.write_bots({"bots": [{
+            "name": "Fishy", "description": "Тестовый движок", "command": [sys.executable, "-m", "chesslab.engine"],
+            "maxGames": 4,
+            "profiles": [{"id": "weak", "name": "Слабый", "options": {"Level": 1}, "ratingHint": 600},
+                         {"id": "random", "name": "Случайный", "options": {"Level": 0}, "movetime": 50}]}]})
+        res = (await http(self.port, "POST", "/api/admin/bots/reload", {}, token=admin)).json()
+        fishy = next(b for b in res["bots"] if b["name"] == "Fishy")
+        self.assertEqual((fishy["source"], len(fishy["profiles"])), ("file", 2))
+        self.assertIsNone(res["error"])
+        bots = (await http(self.port, "GET", "/api/bots")).json()
+        listed = next(b for b in bots if b["name"] == "Fishy")
+        self.assertTrue(listed["hosted"])
+        self.assertEqual([p["id"] for p in listed["profiles"]], ["weak", "random"])
+
+        h = await self.ws(admin)
+        await h.send({"t": "challenge", "to": "Fishy", "profile": "random", "tc": None, "color": "white"})
+        game = (await h.expect("gameStart", timeout=10))["game"]
+        await h.send({"t": "move", "game": game["id"], "move": "e2e4"})
+        await h.expect("gameMove", timeout=20, pred=lambda m: m["ply"] == 2)
+
+        check = (await http(self.port, "POST", "/api/admin/bots/Fishy/check", {}, token=admin)).json()
+        self.assertTrue(check["ok"])
+        self.assertIn("Level", check["options"])
+        hacked = await http(self.port, "POST", "/api/admin/bots/Fishy", {"command": "rm -rf /"}, token=admin)
+        self.assertEqual(hacked.status, 400)       # commands only come from the file on the server
+        res = (await http(self.port, "POST", "/api/admin/bots/Fishy",
+                          {"profiles": [{"id": "only", "name": "Единственный", "options": {"Level": 2}}]},
+                          token=admin)).json()
+        self.assertEqual([p["id"] for p in next(b for b in res["bots"] if b["name"] == "Fishy")["profiles"]], ["only"])
+        await http(self.port, "POST", "/api/admin/bots/Fishy", {"enabled": False}, token=admin)
+        self.assertNotIn("Fishy", [b["name"] for b in (await http(self.port, "GET", "/api/bots")).json()])
+        res = (await http(self.port, "POST", "/api/admin/bots/Fishy", {"reset": True}, token=admin)).json()
+        fishy = next(b for b in res["bots"] if b["name"] == "Fishy")
+        self.assertTrue(fishy["enabled"])
+        self.assertEqual(len(fishy["profiles"]), 2)
+
+    async def test_bad_bots_file_is_reported(self):
+        admin, _ = await self.register("admin1")
+        self.write_bots('{"bots": [{"name": "x"}]}')
+        res = (await http(self.port, "POST", "/api/admin/bots/reload", {}, token=admin)).json()
+        self.assertIn("bots[0]", res["error"])
+        self.assertEqual([b["name"] for b in res["bots"]], ["ChessLab"])   # the server keeps working
+        user, _ = await self.register("user1")
+        self.assertEqual((await http(self.port, "GET", "/api/admin/bots", token=user)).status, 403)
+
+    async def test_every_request_with_id_is_answered(self):
+        ta, _ = await self.register("alice")
+        tb, _ = await self.register("bob")
+        a, b = await self.ws(ta), await self.ws(tb)
+        game = await self.start_game(a, b, "bob")
+        ack = await a.request({"t": "move", "game": game["id"], "move": "e2e4"})
+        self.assertEqual(ack["t"], "ack")
+
+
 class GameFlowTest(ServerTestCase):
     async def test_seek_mate_and_ratings(self):
         ta, _ = await self.register("alice")
@@ -425,6 +488,36 @@ class GameFlowTest(ServerTestCase):
         finally:
             await bridge.close()
             await asyncio.gather(task, return_exceptions=True)
+
+    async def test_standalone_bot_client(self):
+        """The one-file client from the site plays without anything from the chesslab package."""
+        res = await http(self.port, "GET", "/static/downloads/chesslab-bot.py")
+        self.assertEqual(res.status, 200)
+        self.assertIn("standard library only", res.text)
+        tb, _ = await self.register("Standalone")
+        await http(self.port, "POST", "/api/account/bot", {}, token=tb)
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        script = os.path.join(root, "chesslab", "web", "downloads", "chesslab-bot.py")
+        proc = await asyncio.create_subprocess_exec(
+            sys.executable, "-I", script, "--server", f"http://127.0.0.1:{self.port}", "--token", tb,
+            "--engine", f"{sys.executable} -m chesslab.engine", "--option", "Level=0", "--movetime", "50",
+            cwd=root, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
+        try:
+            for _ in range(100):
+                if (await http(self.port, "GET", "/api/users/Standalone")).json()["online"]:
+                    break
+                await asyncio.sleep(0.1)
+            ta, _ = await self.register("human")
+            h = await self.ws(ta)
+            await h.send({"t": "challenge", "to": "Standalone", "tc": "5+0", "color": "white"})
+            game = (await h.expect("gameStart", timeout=15))["game"]
+            await h.send({"t": "move", "game": game["id"], "move": "e2e4"})
+            await h.expect("gameMove", timeout=20, pred=lambda m: m["ply"] == 2)
+            await h.send({"t": "move", "game": game["id"], "move": "d2d4"})
+            await h.expect("gameMove", timeout=20, pred=lambda m: m["ply"] == 4)
+        finally:
+            proc.terminate()
+            await proc.wait()
 
     async def test_takeback_and_assists_against_bot(self):
         ta, _ = await self.register("human")
@@ -669,6 +762,25 @@ class ToolsTest(ServerTestCase):
         again = (await http(self.port, "GET", "/api/puzzles/next", token=token)).json()
         self.assertIsNone(again["puzzle"])  # solved puzzles are not offered again
         self.assertEqual((await http(self.port, "POST", "/api/puzzles/999/check", {"moves": []})).status, 404)
+
+    async def test_puzzle_hint_and_solution(self):
+        token, _ = await self.register("solver")
+        first = self.server.db.add_puzzle("6k1/5ppp/8/8/8/8/r7/R5K1 b - - 0 1", "a2a3 a1a3 g8f8 a3a8", 1500, "test")
+        second = self.server.db.add_puzzle("6k1/5ppp/8/8/8/8/r7/R5K1 b - - 0 1", "a2a3 a1a3 g8f8 a3a8", 1500, "test",
+                                           ext_id="second")
+        hint = (await http(self.port, "POST", f"/api/puzzles/{first}/hint", {"moves": []}, token=token)).json()
+        self.assertEqual(hint, {"square": "a1"})
+        hint2 = (await http(self.port, "POST", f"/api/puzzles/{first}/hint", {"moves": ["a1a3"]}, token=token)).json()
+        self.assertEqual(hint2, {"square": "a3"})
+        done = (await http(self.port, "POST", f"/api/puzzles/{first}/check", {"moves": ["a1a3", "a3a8"]},
+                           token=token)).json()
+        self.assertEqual(done["status"], "win")
+        self.assertNotIn("ratingDiff", done)      # a hint makes the puzzle unrated
+        gave_up = (await http(self.port, "POST", f"/api/puzzles/{second}/solution", {}, token=token)).json()
+        self.assertEqual(gave_up["solution"], ["a1a3", "g8f8", "a3a8"])
+        self.assertLess(gave_up["ratingDiff"], 0)  # giving up counts as a loss
+        bad = await http(self.port, "POST", f"/api/puzzles/{first}/hint", {"moves": ["h1h2"]}, token=token)
+        self.assertEqual(bad.status, 400)
 
     async def test_analysis_creates_mistake_puzzles(self):
         ta, _ = await self.register("alice")

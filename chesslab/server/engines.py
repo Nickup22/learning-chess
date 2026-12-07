@@ -259,9 +259,10 @@ class EnginePool:
 class EngineService:
     """Scheduler + pool: the one way the server runs engine searches."""
 
-    def __init__(self, workers: int | None = None, max_idle_per_engine: int = 2, idle_seconds: float = 180.0):
+    def __init__(self, workers: int | None = None, max_idle_per_engine: int | None = None, idle_seconds: float = 180.0):
         self.scheduler = Scheduler(workers or default_workers())
-        self.pool = EnginePool(max_idle_per_engine, idle_seconds)
+        # Keep as many warm processes per engine as there are slots: a parallel review uses them all.
+        self.pool = EnginePool(max_idle_per_engine or max(2, self.scheduler.slots), idle_seconds)
 
     @property
     def workers(self) -> int:

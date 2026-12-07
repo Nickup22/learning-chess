@@ -30,7 +30,8 @@ def cmd_serve(args) -> None:
     config = ServerConfig(host=args.host, port=args.port, db_path=args.db, stockfish=stockfish,
                           extra_bots=extra, builtin_bots=not args.no_builtin_bots,
                           analysis_depth=args.analysis_depth, secure_cookies=args.secure_cookies,
-                          public_url=args.public_url, allow_registration=not args.closed, workers=args.workers)
+                          public_url=args.public_url, allow_registration=not args.closed, workers=args.workers,
+                          bots_file=args.bots)
     try:
         asyncio.run(run_server(config))
     except KeyboardInterrupt:
@@ -124,6 +125,7 @@ def main(argv=None) -> None:
     p.add_argument("--no-builtin-bots", action="store_true")
     p.add_argument("--analysis-depth", type=int, default=14)
     p.add_argument("--workers", type=int, help="CPU cores for engine searches (default: all but one)")
+    p.add_argument("--bots", metavar="FILE.json", help="server bots file (default: bots.json next to --db)")
     p.add_argument("--secure-cookies", action="store_true", help="set when served over HTTPS")
     p.add_argument("--public-url", default="", help="external URL, used in PGN Site tags")
     p.add_argument("--closed", action="store_true", help="disable registration")

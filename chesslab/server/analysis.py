@@ -274,20 +274,42 @@ async def evaluate_position(engines: EngineService, settings: ReviewSettings, bo
 
 
 async def analyse_moves(engines: EngineService, settings: ReviewSettings, initial_fen: str, moves: list[str],
-                        progress=None, label: str = "review") -> dict:
-    """Evaluate every position of a game. progress(done, total) may be a coroutine function."""
+                        progress=None, label: str = "review", parallel: int | None = None) -> dict:
+    """Evaluate every position of a game. progress(done, total) may be a coroutine function.
+
+    Positions are independent searches, so they run side by side on up to `parallel`
+    CPU slots (default: all of them). Each one is a separate low-priority job: a bot
+    that has to move gets the next free slot ahead of the remaining positions.
+    """
     board = Board(initial_fen)
     boards = [board.copy()]
     for uci in moves:
         board.push(board.parse_uci(uci))
         boards.append(board.copy())
-    evals = []
-    for i, b in enumerate(boards):
-        evals.append(await evaluate_position(engines, settings, b, REVIEW, label))
-        if progress is not None:
-            res = progress(i + 1, len(boards))
-            if asyncio.iscoroutine(res):
-                await res
+    evals: list[dict | None] = [None] * len(boards)
+    workers = max(1, min(parallel or engines.workers, len(boards)))
+    queue = list(range(len(boards)))
+    done = 0
+
+    async def worker():
+        nonlocal done
+        while queue:
+            i = queue.pop(0)
+            evals[i] = await evaluate_position(engines, settings, boards[i], REVIEW, label)
+            done += 1
+            if progress is not None:
+                res = progress(done, len(boards))
+                if asyncio.iscoroutine(res):
+                    await res
+
+    tasks = [asyncio.create_task(worker()) for _ in range(workers)]
+    try:
+        await asyncio.gather(*tasks)
+    except BaseException:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
     data = {"evals": evals}
     data.update(summarize(moves, evals, initial_fen))
     return data

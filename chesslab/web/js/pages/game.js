@@ -9,14 +9,15 @@ import { pieceURL } from '../pieces.js';
 import { sound } from '../sound.js';
 import { app, settings } from '../state.js';
 import {
-  avatar, confirmSheet, fill, formatClock, formatScore, h, playerName, resultText, sheet, spinner, STATUS_TEXT,
-  tcLabel, toast, winPercent,
+  avatar, confirmSheet, empty, fill, formatClock, formatScore, h, pageTop, playerName, resultText, sheet, spinner,
+  STATUS_TEXT, tcLabel, toast, winPercent,
 } from '../ui.js';
 
 export async function render(main, [id], ctx) {
   ctx.immersive(true);
   ctx.title('Партия', { back: true });
   main.append(spinner('Загружаем партию…'));
+
 
   let game = null;
   let myColor = null;
@@ -30,14 +31,12 @@ export async function render(main, [id], ctx) {
   let resultShown = false;
   let wakeLock = null;
   let timer = null;
+  let alive = true;               // false once the user has left the page
 
   // -- elements
   const root = h('div', { class: 'game' });
-  const topTitle = h('div', { class: 'page-title' });
-  const topBar = h('div', { class: 'game-top' },
-    h('button', { class: 'icon-btn', 'aria-label': 'Назад', onclick: () => { if (history.length > 1) history.back(); else location.hash = '#/'; } }, icon('back')),
-    topTitle,
-    h('button', { class: 'icon-btn', 'aria-label': 'Перевернуть доску', onclick: () => flip() }, icon('flip')));
+  const topBar = pageTop('Партия', [
+    h('button', { class: 'icon-btn', 'aria-label': 'Перевернуть доску', onclick: () => flip() }, icon('flip'))]);
   const bars = { top: playerBarEl(), bottom: playerBarEl() };
   const evalBar = h('div', { class: 'eval-bar hidden' }, h('div', { class: 'white-part' }), h('div', { class: 'eval-text' }));
   const boardHolder = h('div', { class: 'board-holder' });
@@ -95,7 +94,7 @@ export async function render(main, [id], ctx) {
     setClock(g.clock);
     const opp = myColor ? g[opponentColor()] : null;
     const what = opp ? `${opp.name}${opp.profile ? ' · ' + opp.profile.name : ''}` : `${g.white.name} — ${g.black.name}`;
-    topTitle.textContent = `${what} · ${tcLabel(g.tc)}`;
+    topBar.setTitle(`${what} · ${tcLabel(g.tc)}`);
     ctx.title(what, { back: true });
   }
 
@@ -135,7 +134,7 @@ export async function render(main, [id], ctx) {
     const bottomColor = board.orientation;
     const topColor = bottomColor === 'white' ? 'black' : 'white';
     const fen = game.fens[shownPly()] || game.fen;
-    const mat = material(fen);
+    const mat = material(fen, game.initialFen);
     for (const [pos, color] of [['top', topColor], ['bottom', bottomColor]]) {
       const bar = bars[pos];
       const p = game[color];
@@ -461,6 +460,7 @@ export async function render(main, [id], ctx) {
   }
 
   function showResult() {
+    if (!alive) return;
     if (resultShown || !game || live() || game.status === 'aborted' && !myColor) return;
     resultShown = true;
     const won = myColor && game.winner === myColor;
@@ -565,7 +565,7 @@ export async function render(main, [id], ctx) {
   try {
     g = await load();
   } catch (err) {
-    fill(main, h('div', { class: 'empty' }, h('h3', {}, 'Партия не найдена'), h('a', { class: 'btn btn-primary', href: '#/' }, 'На главную')));
+    fill(main, topBar, empty('alert', 'Партия не найдена', 'Возможно, ссылка устарела.', h('a', { class: 'btn btn-primary', href: '#/' }, 'На главную')));
     return null;
   }
   setGame(g);
@@ -616,6 +616,7 @@ export async function render(main, [id], ctx) {
   timer = setInterval(() => { if (game && clockSnap) renderClocks(); }, 100);
 
   return () => {
+    alive = false;
     clearInterval(timer);
     document.removeEventListener('keydown', onKey);
     document.removeEventListener('visibilitychange', onVisible);

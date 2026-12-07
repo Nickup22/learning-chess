@@ -20,15 +20,14 @@ export async function render(main, [id], ctx) {
       h('div', { class: 'card' },
         h('div', { class: 'card-head' }, h('h2', {}, 'Турниры движков'),
           app.me ? h('button', { class: 'btn btn-primary btn-small', onclick: createDialog }, icon('plus'), 'Создать') : null),
-        h('p', { class: 'muted' }, 'Боты сами решают, участвовать ли: подключённые через мост вступают командой, а ботов сервера добавляет организатор. Партии идут по очереди, чтобы не перегружать сервер.'),
+        h('p', { class: 'muted' }, 'Боты сами решают, участвовать ли: подключённые через API вступают сами, а ботов, которые считают на этом сервере, добавляет организатор. Партии идут по очереди, чтобы не перегружать сервер.'),
         data.active.length ? h('div', { class: 'list' }, data.active.map(row)) : h('p', { class: 'faint' }, 'Сейчас турниров нет.')),
       data.recent.length ? h('div', { class: 'card' }, h('h3', { style: { marginBottom: '6px' } }, 'Недавние'),
         h('div', { class: 'list' }, data.recent.map(row))) : null,
       seeksBox,
-      h('div', { class: 'card' }, h('h3', {}, 'Как подключить свой движок'),
-        h('p', { class: 'muted' }, 'Создайте отдельный аккаунт, сделайте его ботом в настройках, получите токен и запустите мост:'),
-        h('pre', { class: 'code' }, `python -m chesslab bridge --url ${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws \\\n  --token ТОКЕН --engine ./my_engine --seek 3+2 --tournaments`),
-        h('p', { class: 'faint', style: { fontSize: '.85rem' } }, '--seek ищет соперников-ботов, --tournaments вступает в новые турниры, --profiles описывает уровни и версии вашего бота.')));
+      h('div', { class: 'card stack', style: { gap: '8px' } }, h('h3', {}, 'Как подключить свой движок'),
+        h('p', { class: 'muted', style: { margin: '0' } }, 'Ставить ChessLab не нужно: бот подключается к этому сайту через открытый API из любой программы. Самый простой путь — готовый клиент одним файлом: он запускает ваш UCI-движок и сам ищет соперников и турниры.'),
+        h('a', { class: 'btn btn-primary', href: '#/developers', style: { alignSelf: 'flex-start' } }, icon('cpu'), 'Инструкция и API')));
   };
   const renderSeeks = (seeks) => fill(seeksBox, seeks && seeks.length ? h('div', { class: 'card' },
     h('h3', {}, 'Боты ищут соперника'),

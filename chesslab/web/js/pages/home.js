@@ -25,13 +25,13 @@ export async function render(main, params, ctx) {
     h('div', { style: { marginTop: '10px' } },
       toggle('Рейтинговая', rated, (v) => { rated = v; localStorage.setItem('chesslab.rated', v ? '1' : '0'); })),
     h('button', { class: 'btn btn-primary btn-big btn-block', style: { marginTop: '8px' }, onclick: () => seek(ctx, lastTc, rated) },
-      icon('play'), 'Играть'));
+      icon('tab-play'), 'Играть'));
 
   const quick = h('div', { class: 'quick-cards' },
     quickCard('qc-blue', 'bot', 'С ботом', 'Уровни от новичка до Stockfish', () => { location.hash = '#/bots'; }),
-    quickCard('qc-gold', 'puzzle', 'Задачи', 'Тактика каждый день', () => { location.hash = '#/puzzles'; }),
+    quickCard('qc-gold', 'tab-puzzle', 'Задачи', 'Тактика каждый день', () => { location.hash = '#/puzzles'; }),
     quickCard('qc-green', 'users', 'С другом', 'Вызов по имени', () => friendDialog()),
-    quickCard('qc-red', 'analysis', 'Разбор', 'Анализ партий и PGN', () => { location.hash = '#/analysis'; }));
+    quickCard('qc-red', 'tab-analysis', 'Разбор', 'Анализ партий и PGN', () => { location.hash = '#/analysis'; }));
 
   const gamesBox = h('div');
   const seeksBox = h('div');

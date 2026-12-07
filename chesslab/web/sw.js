@@ -1,6 +1,7 @@
-// ChessLab service worker: makes the site installable and opens it fast. Static files are
-// served from the cache and refreshed in the background; the API and the socket never are.
-const CACHE = 'chesslab-v2';
+// ChessLab service worker: makes the site installable and lets it open without a network.
+// Static files come from the network first (so an update shows up at once) and from the
+// cache only when the server cannot be reached; the API and the socket are never cached.
+const CACHE = 'chesslab-v3';
 const SHELL = ['/', '/static/css/app.css', '/static/js/app.js', '/static/fonts/nunito.woff2',
   '/static/icons/icon-192.png', '/manifest.webmanifest'];
 
@@ -19,11 +20,14 @@ self.addEventListener('fetch', (event) => {
   if (url.pathname.startsWith('/api/') || url.pathname === '/ws') return;
   if (!(url.pathname === '/' || url.pathname.startsWith('/static/') || url.pathname === '/manifest.webmanifest')) return;
   event.respondWith(caches.open(CACHE).then(async (cache) => {
-    const cached = await cache.match(event.request);
-    const fresh = fetch(event.request).then((res) => {
+    try {
+      const res = await fetch(event.request);
       if (res.ok) cache.put(event.request, res.clone());
       return res;
-    }).catch(() => cached);
-    return cached || fresh;
+    } catch (err) {
+      const cached = await cache.match(event.request);
+      if (cached) return cached;
+      throw err;
+    }
   }));
 });

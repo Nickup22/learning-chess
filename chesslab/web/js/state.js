@@ -42,4 +42,5 @@ export const app = {
   socket: null,
   engine: null,      // the server's analysis engine name
   installPrompt: null,
+  navDepth: null,    // depth of the current page in this tab's history (0 = where the tab started)
 };

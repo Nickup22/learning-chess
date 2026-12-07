@@ -60,10 +60,34 @@ const P = {
   lightning: '<path d="M13 3L5 13.5h6L10 21l8-10.5h-6z"/>',
 };
 
+// Filled glyphs for the main navigation (the tab bar): bolder and easy to tell apart.
+const F = 'fill="currentColor" stroke="none"';
+const TABS = {
+  'tab-play': ['0 0 100 100', `<path ${F} fill-rule="evenodd" d="M70 79 C76 62 76 42 66 29 L64 11 L55 20 C44 18 33 24 26 35 ` +
+    `L16 50 C13 55 17 61 23 60 L34 57 C39 56 43 53 46 50 C42 60 36 69 31 79 Z M40 31 A4 4 0 1 0 40.01 31 Z"/>` +
+    `<path ${F} d="M20 86 Q20 82 26 82 H74 Q80 82 80 86 V89 Q80 94 74 94 H26 Q20 94 20 89 Z"/>`],
+  'tab-puzzle': ['0 0 24 24', `<path ${F} d="M4 8.5a1.5 1.5 0 0 1 1.5-1.5H9a3 3 0 1 1 6 0h3.5A1.5 1.5 0 0 1 20 8.5V12a3 3 0 1 1 0 6v1.5a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 19.5z"/>`],
+  'tab-analysis': ['0 0 24 24', `<circle cx="10.5" cy="10.5" r="6.6" fill="none" stroke="currentColor" stroke-width="2.6"/>` +
+    `<path d="M15.6 15.6L20.5 20.5" stroke="currentColor" stroke-width="3.4" stroke-linecap="round"/>` +
+    `<path d="M7 12.2l2.2-2.4 2 1.8 2.6-3.3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>`],
+  'tab-arena': ['0 0 24 24', `<path ${F} d="M7 3.5h10v6a5 5 0 0 1-10 0z"/>` +
+    `<path d="M7 5.5H4.5c0 3 1.2 4.8 3.2 5.2M17 5.5h2.5c0 3-1.2 4.8-3.2 5.2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>` +
+    `<path ${F} d="M10.6 14.2h2.8l.6 3.3h-4z"/><rect ${F} x="7.5" y="17.5" width="9" height="3" rx="1"/>`],
+  'tab-more': ['0 0 24 24', `<rect ${F} x="4" y="4" width="7" height="7" rx="2"/><rect ${F} x="13" y="4" width="7" height="7" rx="2"/>` +
+    `<rect ${F} x="4" y="13" width="7" height="7" rx="2"/><rect ${F} x="13" y="13" width="7" height="7" rx="2"/>`],
+};
+
 const NS = 'http://www.w3.org/2000/svg';
 
 export function icon(name, cls = '') {
   const svg = document.createElementNS(NS, 'svg');
+  if (TABS[name]) {
+    svg.setAttribute('viewBox', TABS[name][0]);
+    svg.setAttribute('class', `icon ${cls}`);
+    svg.setAttribute('aria-hidden', 'true');
+    svg.innerHTML = TABS[name][1];   // static markup from this file only
+    return svg;
+  }
   svg.setAttribute('viewBox', '0 0 24 24');
   svg.setAttribute('class', `icon ${cls}`);
   svg.setAttribute('aria-hidden', 'true');
@@ -76,4 +100,4 @@ export function icon(name, cls = '') {
   return svg;
 }
 
-export const ICONS = Object.keys(P);
+export const ICONS = [...Object.keys(P), ...Object.keys(TABS)];

@@ -391,6 +391,8 @@ export class Board {
     el.addEventListener('pointercancel', (e) => finish(e, true));
   }
 
+  // The dragged piece hangs from the fingers like a pendulum: it leans with the
+  // horizontal speed and settles back when the hand stops.
   startDrag(from) {
     const pieceEl = this.pieces.get(from);
     if (!pieceEl) return;
@@ -401,12 +403,41 @@ export class Board {
     ghost.style.width = ghost.style.height = `${size * 1.15}px`;
     document.body.appendChild(ghost);
     this.ghost = ghost;
+    this.tilt = { x: 0, y: 0, angle: 0, target: 0, lastX: null, lastT: 0 };
+    const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const frame = () => {
+      if (this.ghost !== ghost) return;
+      const t = this.tilt;
+      if (!reduce) {
+        t.target *= 0.86;                              // let go of the lean when the hand stops
+        t.angle += (t.target - t.angle) * 0.22;        // ease toward it
+      }
+      this.placeGhost();
+      requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
+  }
+
+  placeGhost() {
+    if (!this.ghost) return;
+    const half = parseFloat(this.ghost.style.width) / 2;
+    const t = this.tilt;
+    this.ghost.style.transform = `translate(${t.x - half}px, ${t.y - half * 1.25}px) rotate(${t.angle.toFixed(2)}deg)`;
   }
 
   moveGhost(x, y) {
     if (!this.ghost) return;
-    const half = parseFloat(this.ghost.style.width) / 2;
-    this.ghost.style.transform = `translate(${x - half}px, ${y - half * 1.25}px)`;
+    const t = this.tilt;
+    const now = performance.now();
+    if (t.lastX !== null) {
+      const vx = (x - t.lastX) / Math.max(8, now - t.lastT);     // px per ms
+      t.target = Math.max(-28, Math.min(28, t.target * 0.5 + vx * 14));
+    }
+    t.lastX = x;
+    t.lastT = now;
+    t.x = x;
+    t.y = y;
+    this.placeGhost();
     const sq = this.squareAt(x, y);
     this.el.querySelectorAll('.sq.hover').forEach((n) => n.remove());
     if (sq !== null) this.hlEl.appendChild(this.square(sq, 'hover'));

@@ -19,10 +19,12 @@ from ..net.http import HttpError, HttpServer, Request, Response, Router, StaticF
 from ..net.websocket import WebSocket
 from ..rating import PERFS, PROVISIONAL_RD, Glicko, glicko2_update, rate_game
 from ..engine.search import MAX_LEVEL
-from ..uci import EngineError, find_stockfish
+from ..uci import EngineError, UciEngine, find_stockfish
 from . import auth
-from .analysis import (AnalysisService, ReviewSettings, classify, eval_json, evaluate_position, expected,
-                       mistake_positions)
+from ..openings import is_book
+from .analysis import (BOOK_MAX_PLY, AnalysisService, ReviewSettings, classify, eval_json, evaluate_position,
+                       expected, mistake_positions)
+from . import botconfig
 from .bots import BotManager, builtin_specs, validate_profiles
 from .db import Database
 from .engines import ASSIST, EVAL, EngineService, EngineSpec
@@ -55,6 +57,7 @@ class ServerConfig:
     public_url: str = ""
     allow_registration: bool = True
     workers: int | None = None                # CPU slots for engine searches (default: cores - 1)
+    bots_file: str | None = None              # server bots (default: bots.json next to the database)
 
 
 def _clean_text(text, limit: int) -> str:
@@ -154,8 +157,11 @@ class ChessServer:
             stockfish = find_stockfish()
         self.stockfish = stockfish
         self.engines = EngineService(config.workers)
-        specs = builtin_specs(stockfish, config.extra_bots, include_builtin=config.builtin_bots)
-        self.bots = BotManager(specs, self.engines)
+        self.bots_file = config.bots_file or os.path.join(os.path.dirname(os.path.abspath(config.db_path)), "bots.json")
+        self.bots_error: str | None = None
+        self._bots_mtime: float | None = None
+        self.all_bots = self._build_bot_specs()
+        self.bots = BotManager([b for b in self.all_bots if b.enabled], self.engines)
         if stockfish:
             spec = EngineSpec.of("Stockfish", [stockfish], {"Threads": 1, "Hash": 32})
             self.review = ReviewSettings(spec, depth=config.analysis_depth, movetime=3000, multipv=2)
@@ -227,6 +233,46 @@ class ChessServer:
         self._background.discard(task)
         if not task.cancelled() and task.exception() is not None:
             log.error("background task failed", exc_info=task.exception())
+
+    def _bots_file_mtime(self) -> float | None:
+        try:
+            return os.path.getmtime(self.bots_file)
+        except OSError:
+            return None
+
+    def _build_bot_specs(self) -> list:
+        """Built-in bots, --bot engines and bots.json, with the admin's edits applied."""
+        specs = builtin_specs(self.stockfish, self.config.extra_bots, include_builtin=self.config.builtin_bots)
+        self.bots_error = None
+        self._bots_mtime = self._bots_file_mtime()
+        try:
+            from_file = botconfig.load_file(self.bots_file)
+        except botconfig.BotConfigError as exc:
+            self.bots_error = str(exc)
+            log.warning("bots file: %s", exc)
+            from_file = []
+        names = {s.username.lower() for s in specs}
+        for spec in from_file:
+            if spec.username.lower() in names:
+                self.bots_error = f"бот {spec.username} уже есть среди встроенных, второй пропущен"
+                continue
+            names.add(spec.username.lower())
+            specs.append(spec)
+        overrides = self.db.get_setting("server_bots", {}) or {}
+        for spec in specs:
+            override = overrides.get(spec.username.lower())
+            if override:
+                try:
+                    botconfig.apply_override(spec, override)
+                except botconfig.BotConfigError as exc:
+                    self.bots_error = f"{spec.username}: {exc}"
+        return specs
+
+    def reload_bots(self) -> None:
+        """Re-read bots.json and the admin's edits; games in progress keep their engines."""
+        self.all_bots = self._build_bot_specs()
+        self.bots.specs = {s.username.lower(): s for s in self.all_bots if s.enabled}
+        self._ensure_bot_accounts()
 
     def _ensure_bot_accounts(self) -> None:
         active = set()
@@ -406,6 +452,10 @@ class ChessServer:
         r.add("GET", "/api/tournaments/{id}/pgn", self.http_tournament_pgn)
         r.add("POST", "/api/tournaments/{id}/{action}", self.http_tournament_action)
         r.add("GET", "/api/admin/status", self.http_admin_status)
+        r.add("GET", "/api/admin/bots", self.http_admin_bots)
+        r.add("POST", "/api/admin/bots/reload", self.http_admin_bots_reload)
+        r.add("POST", "/api/admin/bots/{name}", self.http_admin_bot_edit)
+        r.add("POST", "/api/admin/bots/{name}/check", self.http_admin_bot_check)
         r.add("POST", "/api/admin/settings", self.http_admin_settings)
         r.add("POST", "/api/admin/users/{name}", self.http_admin_user)
 
@@ -527,7 +577,13 @@ class ChessServer:
         limit = _int(req.query.get("limit"), 20, 1, 100)
         offset = _int(req.query.get("offset"), 0, 0, 1_000_000)
         rows = self.db.user_games(row["id"], limit, offset)
-        return Response.json([self._game_summary(g) for g in rows])
+        analysed = self.db.analysed_ids([g["id"] for g in rows])
+        result = []
+        for g in rows:
+            item = self._game_summary(g)
+            item["analysed"] = g["id"] in analysed or self.analysis.is_running(g["id"])
+            result.append(item)
+        return Response.json(result)
 
     def _site(self, req: Request) -> str:
         if self.config.public_url:
@@ -946,6 +1002,58 @@ class ChessServer:
             "system": system_info(self.config.db_path),
         })
 
+    def _admin_bots_json(self) -> dict:
+        return {"file": self.bots_file, "fileExists": os.path.exists(self.bots_file), "error": self.bots_error,
+                "bots": [botconfig.spec_json(s, self.bots.active_games(s.username)) for s in self.all_bots]}
+
+    async def http_admin_bots(self, req: Request) -> Response:
+        self._require_admin(req)
+        return Response.json(self._admin_bots_json())
+
+    async def http_admin_bots_reload(self, req: Request) -> Response:
+        self._require_admin(req)
+        self.reload_bots()
+        return Response.json(self._admin_bots_json())
+
+    def _admin_bot(self, name: str):
+        spec = next((s for s in self.all_bots if s.username.lower() == name.lower()), None)
+        if spec is None:
+            raise HttpError(404, "такого бота сервера нет", "not_found")
+        return spec
+
+    async def http_admin_bot_edit(self, req: Request) -> Response:
+        self._require_admin(req)
+        spec = self._admin_bot(req.params["name"])
+        body = req.json()
+        reset = bool(body.get("reset"))
+        try:
+            change = {} if reset else botconfig.validate_override({k: v for k, v in body.items() if k != "reset"})
+        except botconfig.BotConfigError as exc:
+            raise HttpError(400, str(exc), "invalid") from None
+        overrides = self.db.get_setting("server_bots", {}) or {}
+        current = {} if reset else overrides.get(spec.username.lower(), {})
+        current.update(change)
+        if current:
+            overrides[spec.username.lower()] = current
+        else:
+            overrides.pop(spec.username.lower(), None)
+        self.db.set_setting("server_bots", overrides)
+        self.reload_bots()
+        return Response.json(self._admin_bots_json())
+
+    async def http_admin_bot_check(self, req: Request) -> Response:
+        """Start the engine, read what it says about itself, stop it."""
+        self._require_admin(req)
+        spec = self._admin_bot(req.params["name"])
+        try:
+            engine = await UciEngine.start(spec.engine.command, spec.engine.options, timeout=10)
+        except (EngineError, OSError) as exc:
+            return Response.json({"ok": False, "error": str(exc)})
+        try:
+            return Response.json({"ok": True, "name": engine.name, "author": engine.author, "options": engine.options})
+        finally:
+            await engine.quit()
+
     async def http_admin_settings(self, req: Request) -> Response:
         self._require_admin(req)
         body = req.json()
@@ -1234,6 +1342,9 @@ class ChessServer:
             for ip in [ip for ip, q in self._login_attempts.items() if not q or now - q[-1] > 120]:
                 del self._login_attempts[ip]
             await self.engines.reap()
+            if self._bots_file_mtime() != self._bots_mtime:
+                log.info("bots file changed, reloading")
+                self.reload_bots()
 
     # -- challenges
 
@@ -1560,7 +1671,8 @@ class ChessServer:
                 after_board = Board(game.fens[ply + 1])
                 before = await self._cached_eval(game, before_board, label)
                 after = await self._cached_eval(game, after_board, label)
-                info = classify(before_board, game.moves[ply], before, after)
+                in_book = ply < BOOK_MAX_PLY and all(is_book(fen) for fen in game.fens[1:ply + 2])
+                info = classify(before_board, game.moves[ply], before, after, in_book=in_book)
                 reply.update(ply=ply, move=game.moves[ply], san=game.sans[ply], best=before.get("best"),
                              bestSan=before.get("bestSan"), score=self._score_only(after), **info)
             else:

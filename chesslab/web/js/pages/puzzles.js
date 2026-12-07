@@ -6,7 +6,7 @@ import { icon } from '../icons.js';
 import { api } from '../net.js';
 import { sound } from '../sound.js';
 import { app } from '../state.js';
-import { empty, fill, h, segmented, spinner, toast } from '../ui.js';
+import { empty, fill, h, pageTop, segmented, spinner, toast } from '../ui.js';
 
 export async function render(main, [mode], ctx) {
   const mistakes = mode === 'mistakes';
@@ -28,15 +28,23 @@ export async function render(main, [mode], ctx) {
   const holder = h('div', { class: 'board-holder' });
   const actions = h('div', { class: 'action-bar' });
   const info = h('div', { class: 'status-line' });
-  const top = h('div', { class: 'game-top' },
-    h('button', { class: 'icon-btn', 'aria-label': 'Назад', onclick: () => { location.hash = '#/'; } }, icon('back')),
-    h('div', { class: 'page-title' }, mistakes ? 'Работа над ошибками' : 'Задачи'),
-    h('button', { class: 'icon-btn', 'aria-label': 'Перевернуть', onclick: () => board.flip() }, icon('flip')));
+  const top = pageTop(mistakes ? 'Работа над ошибками' : 'Задачи', [
+    h('button', { class: 'icon-btn', 'aria-label': 'Перевернуть', onclick: () => board.flip() }, icon('flip'))]);
   const tabs = app.me ? segmented([['', 'Задачи'], ['mistakes', 'Мои ошибки']], mistakes ? 'mistakes' : '',
     (v) => { location.hash = v ? '#/puzzles/mistakes' : '#/puzzles'; }) : null;
-  root.append(h('div', { class: 'game-main' }, top, h('div', { class: 'game-board-wrap' }, holder)),
-    h('div', { class: 'side-panel', style: { gap: '8px' } }, tabs ? h('div', { style: { padding: '8px 10px 0' } }, tabs) : null,
-      banner, info, actions));
+  const boardArea = h('div', { class: 'game-board-wrap' }, holder);
+  const sidePanel = h('div', { class: 'side-panel', style: { gap: '8px' } }, banner, info, actions);
+  let emptyBox = null;
+  root.append(h('div', { class: 'game-main' }, top, tabs ? h('div', { style: { padding: '0 10px 8px' } }, tabs) : null, boardArea), sidePanel);
+
+  // An empty state replaces the board but keeps the navigation and the tabs.
+  function showEmpty(content) {
+    boardArea.classList.add('hidden');
+    sidePanel.classList.add('hidden');
+    if (emptyBox) emptyBox.remove();
+    emptyBox = h('div', { class: 'page-pad' }, content);
+    boardArea.after(emptyBox);
+  }
   fill(main, root);
   const board = new Board(holder, { onMove });
 
@@ -94,7 +102,7 @@ export async function render(main, [mode], ctx) {
       data = await api('GET', '/api/puzzles/next' + (mistakes ? '?mode=mistakes' : ''));
     } catch (err) {
       if (err.status === 401) {
-        fill(root, empty('user', 'Нужен вход', 'Ошибки собираются из ваших разобранных партий.',
+        showEmpty(empty('user', 'Нужен вход', 'Ошибки собираются из ваших разобранных партий.',
           h('a', { class: 'btn btn-primary', href: '#/login' }, 'Войти')));
         return;
       }
@@ -103,7 +111,7 @@ export async function render(main, [mode], ctx) {
     if (data.rating !== undefined) rating = data.rating;
     puzzle = data.puzzle;
     if (!puzzle) {
-      const box = h('div', { style: { padding: '14px' } });
+      const box = h('div');
       if (mistakes) {
         fill(box, empty('check', 'Ошибок для тренировки нет',
           'Сыграйте партию и запустите разбор: ваши ошибки и зевки превратятся в задачи «найдите лучший ход».',
@@ -115,9 +123,10 @@ export async function render(main, [mode], ctx) {
       } else {
         fill(box, empty('star', 'Вы решили все задачи своего уровня', 'Загляните позже.'));
       }
-      fill(root, box);
+      showEmpty(box);
       return;
     }
+    if (emptyBox) { emptyBox.remove(); emptyBox = null; boardArea.classList.remove('hidden'); sidePanel.classList.remove('hidden'); }
     played = [];
     line = [];
     attempt = 0;
@@ -252,7 +261,7 @@ export async function render(main, [mode], ctx) {
   try {
     await next();
   } catch (err) {
-    fill(root, empty('alert', 'Не удалось загрузить задачу', err.message));
+    showEmpty(empty('alert', 'Не удалось загрузить задачу', err.message));
   }
   return () => board.destroy();
 }

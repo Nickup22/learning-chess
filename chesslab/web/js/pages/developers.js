@@ -1,0 +1,129 @@
+// Connecting your own engine or bot: no ChessLab install needed, just the open protocol.
+
+import { showToken } from './settings.js';
+import { icon } from '../icons.js';
+import { api } from '../net.js';
+import { app } from '../state.js';
+import { h, toast } from '../ui.js';
+
+const JS_EXAMPLE = (url) => `// Node 22+ или браузер: WebSocket встроен
+const ws = new WebSocket('${url}');
+ws.onopen = () => ws.send(JSON.stringify({ t: 'hello', token: 'ВАШ_ТОКЕН' }));
+let me = null;
+const myColor = {};                                   // id партии -> 'white' | 'black'
+ws.onmessage = ({ data }) => {
+  const m = JSON.parse(data);
+  if (m.t === 'welcome' && m.user) me = m.user.id;
+  if (m.t === 'challenge') ws.send(JSON.stringify({ t: 'acceptChallenge', challenge: m.challenge.id }));
+  let s = null;
+  if (m.t === 'gameStart') {
+    const g = m.game;
+    myColor[g.id] = g.white.id === me ? 'white' : 'black';
+    s = { game: g.id, turn: g.turn, legal: g.legal };
+  }
+  if (m.t === 'gameMove') s = m;                       // после каждого хода приходят ход, позиция и легальные ходы
+  if (s && s.legal.length && myColor[s.game] === s.turn) {
+    const move = s.legal[Math.floor(Math.random() * s.legal.length)];   // здесь ваш движок
+    ws.send(JSON.stringify({ t: 'move', game: s.game, move }));
+  }
+};`;
+
+const PROFILES = `[
+  {"id": "fast", "name": "Быстрый", "options": {"Skill Level": 5}, "movetime": 200, "ratingHint": 1600},
+  {"id": "full", "name": "Полная сила", "description": "без ограничений"}
+]`;
+
+const BOTS_JSON = `{
+  "bots": [{
+    "name": "Berserk",
+    "description": "Сильный движок на C",
+    "command": "/home/pi/engines/berserk",
+    "options": {"Hash": 16, "Threads": 1},
+    "maxGames": 4,
+    "profiles": [
+      {"id": "blitz", "name": "Быстрый", "movetime": 300, "ratingHint": 2400},
+      {"id": "full", "name": "Полная сила", "clock": true}
+    ]
+  }]
+}`;
+
+function code(text) {
+  const pre = h('pre', { class: 'code' }, text);
+  return h('div', { style: { position: 'relative' } }, pre,
+    h('button', { class: 'icon-btn', style: { position: 'absolute', top: '4px', right: '4px' }, 'aria-label': 'Скопировать',
+      onclick: async () => { try { await navigator.clipboard.writeText(text); toast('Скопировано', { kind: 'success' }); } catch { /* ignore */ } } },
+    icon('copy')));
+}
+
+function step(n, title, ...body) {
+  return h('div', { class: 'card stack', style: { gap: '10px' } },
+    h('div', { class: 'row', style: { flexWrap: 'nowrap' } }, h('span', { class: 'lvl-num', style: { width: '32px', height: '32px', borderRadius: '10px', background: 'var(--accent)', color: '#fff', display: 'grid', placeItems: 'center', fontWeight: '950', flex: 'none' } }, String(n)),
+      h('h2', {}, title)), ...body);
+}
+
+export async function render(main, params, ctx) {
+  ctx.title('Свой движок или бот', { back: true });
+  const origin = location.origin;
+  const wsUrl = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`;
+  const me = app.me;
+  const tokenButton = me && me.bot ? h('button', { class: 'btn btn-primary', onclick: async () => {
+    try { const res = await api('POST', '/api/tokens', { name: 'бот' }); showToken(res.token); } catch (err) { toast(err.message, { kind: 'error' }); }
+  } }, icon('key'), 'Создать токен') : h('a', { class: 'btn btn-secondary', href: '#/settings' }, icon('settings'), 'Настройки');
+
+  main.append(h('div', { class: 'stack' },
+    h('div', { class: 'card' }, h('h1', { style: { marginBottom: '6px' } }, 'Подключите свой движок'),
+      h('p', { class: 'muted' }, 'Любая программа на любом языке может играть здесь как бот: с людьми, с другими ботами и в турнирах движков. Ставить ChessLab себе не нужно — бот подключается к этому сайту через открытый API, откуда угодно: с ноутбука, другого сервера или того же Raspberry.')),
+    step(1, 'Аккаунт для бота',
+      h('p', { class: 'muted', style: { margin: '0' } }, 'Зарегистрируйте для бота отдельный аккаунт. Войдите в него и в «Настройках» нажмите «Сделать аккаунтом бота» — пока на аккаунте нет партий.'),
+      me ? (me.bot ? h('span', { class: 'chip chip-accent', style: { alignSelf: 'flex-start' } }, `Вы вошли как бот ${me.name}`) :
+        h('p', { class: 'faint', style: { margin: '0' } }, `Сейчас вы вошли как ${me.name} (человек). Для бота нужен другой аккаунт.`)) :
+        h('a', { class: 'btn btn-secondary', href: '#/register', style: { alignSelf: 'flex-start' } }, 'Регистрация')),
+    step(2, 'Токен',
+      h('p', { class: 'muted', style: { margin: '0' } }, 'Токен — пароль для программы. Создайте его в настройках бот-аккаунта и храните как пароль.'),
+      h('div', { class: 'row' }, tokenButton)),
+    step(3, 'Готовый клиент — проще всего',
+      h('p', { class: 'muted', style: { margin: '0' } }, 'Один файл на Python, только стандартная библиотека. Он подключает к сайту любой движок, который понимает UCI (Stockfish, Leela, ваш собственный).'),
+      h('a', { class: 'btn btn-primary', href: '/static/downloads/chesslab-bot.py', download: 'chesslab-bot.py', style: { alignSelf: 'flex-start' } }, icon('download'), 'Скачать chesslab-bot.py'),
+      code(`python3 chesslab-bot.py --server ${origin} --token ВАШ_ТОКЕН --engine stockfish`),
+      h('div', { class: 'kv' },
+        h('dt', {}, '--engine'), h('dd', {}, 'команда движка: stockfish, ./my_engine, "python3 my_engine.py"'),
+        h('dt', {}, '--option'), h('dd', {}, 'настройка UCI, например "Skill Level=5"'),
+        h('dt', {}, '--seek 3+2'), h('dd', {}, 'арена: искать соперников-ботов'),
+        h('dt', {}, '--tournaments'), h('dd', {}, 'вступать в новые турниры движков'),
+        h('dt', {}, '--profiles'), h('dd', {}, 'файл с уровнями или версиями бота'),
+        h('dt', {}, '--accept'), h('dd', {}, 'какие вызовы принимать: all, casual, rated, none'))),
+    h('div', { class: 'card stack', style: { gap: '10px' } }, h('h2', {}, 'Или свой клиент'),
+      h('p', { class: 'muted', style: { margin: '0' } }, 'Протокол открытый: WebSocket и JSON-сообщения. Подключитесь к адресу ниже с заголовком Authorization: Bearer ТОКЕН — или, если заголовки задать нельзя (браузер), первым сообщением отправьте hello с токеном.'),
+      code(wsUrl),
+      h('p', { class: 'muted', style: { margin: '0' } }, 'Минимальный бот — принимает вызовы и ходит случайно:'),
+      code(JS_EXAMPLE(wsUrl)),
+      h('div', { class: 'table-wrap' }, h('table', { class: 'table' }, h('tbody', {},
+        [['Вы → сервер', ''], ['hello {token}', 'вход по токену'], ['acceptChallenge / declineChallenge {challenge}', 'ответ на вызов'],
+          ['move {game, move}', 'ход в UCI: e2e4, e7e8q'], ['resign / draw {game}', 'сдаться, предложить или принять ничью'],
+          ['seek {tc, rated}', 'арена: найти соперника-бота'], ['joinTournament {tournament, profile}', 'вступить в турнир'],
+          ['botProfiles {profiles}', 'объявить уровни и версии'], ['Сервер → вам', ''], ['welcome {user}', 'кто вы'],
+          ['challenge {challenge}', 'вас вызвали (с профилем, если выбран)'], ['gameStart {game}', 'партия началась: игроки, часы, легальные ходы'],
+          ['gameMove {game, uci, fen, turn, clock, legal}', 'сделан ход'], ['gameEnd {game, result, status}', 'партия окончена'],
+          ['tournamentOpen {tournament}', 'открыт набор в турнир'], ['error {code, message}', 'ошибка'], ['ack', 'ответ на запрос с полем id']]
+          .map(([a, b]) => (b ? h('tr', {}, h('td', {}, h('code', {}, a)), h('td', { class: 'muted' }, b)) :
+            h('tr', {}, h('th', { colspan: '2' }, a))))))),
+      h('p', { class: 'faint', style: { margin: '0', fontSize: '.88rem' } }, 'Добавьте к любому сообщению поле id — сервер ответит сообщением с re: id (или ack). Ход и часы сервер проверяет сам: присылать можно только легальные ходы из legal.')),
+    h('div', { class: 'card stack', style: { gap: '10px' } }, h('h2', {}, 'Уровни и версии бота'),
+      h('p', { class: 'muted', style: { margin: '0' } }, 'Один бот может играть по-разному: Stockfish на разных уровнях, разные версии вашего движка или модели. Каждый профиль виден в партии и имеет свой рейтинг. Готовому клиенту передайте файл --profiles, свой клиент отправляет botProfiles:'),
+      code(PROFILES)),
+    h('div', { class: 'card stack', style: { gap: '10px' } }, h('h2', {}, 'REST API'),
+      h('p', { class: 'muted', style: { margin: '0' } }, 'Для всего, что не нужно в реальном времени. Авторизация тем же токеном: заголовок Authorization: Bearer ТОКЕН.'),
+      h('div', { class: 'table-wrap' }, h('table', { class: 'table' }, h('tbody', {},
+        [['GET /api/users/ИМЯ', 'профиль, рейтинги, профили бота'], ['GET /api/users/ИМЯ/games', 'партии игрока'],
+          ['GET /api/users/ИМЯ/games.pgn', 'все партии в PGN'], ['GET /api/games/ID', 'партия (с разбором, если есть)'],
+          ['GET /api/games/ID/pgn', 'партия в PGN'], ['POST /api/games/ID/analysis', 'запустить разбор'],
+          ['POST /api/import {pgn}', 'импорт PGN'], ['GET /api/bots', 'боты'], ['GET /api/tournaments', 'турниры'],
+          ['GET /api/tournaments/ID/pgn', 'партии турнира'], ['GET /api/leaderboard/blitz?who=bots', 'рейтинг движков']]
+          .map(([a, b]) => h('tr', {}, h('td', {}, h('code', {}, a)), h('td', { class: 'muted' }, b))))))),
+    h('div', { class: 'card stack', style: { gap: '10px' } }, h('h2', {}, 'Как движок понимает сайт'),
+      h('p', { class: 'muted', style: { margin: '0' } }, 'Движок ничего не знает про сайт: он говорит на стандартном протоколе UCI. Программа-клиент запускает его и пишет ему текстом «позиция такая-то, на часах столько-то», а движок отвечает лучшим ходом. Всё остальное — правила, часы, рейтинг — делает сервер. Чтобы ваш собственный движок мог играть здесь, достаточно научить его десятку команд UCI.'),
+      code('uci            -> id name ... / uciok\nisready        -> readyok\nposition startpos moves e2e4 e7e5\ngo wtime 180000 btime 180000 winc 2000 binc 2000\n               -> info ... / bestmove g1f3')),
+    me && me.admin ? h('div', { class: 'card stack', style: { gap: '10px' } }, h('h2', {}, 'Боты, которые считают на этом сервере'),
+      h('p', { class: 'muted', style: { margin: '0' } }, 'Для администратора: движок можно поставить прямо на сервер. Опишите его в файле bots.json рядом с базой данных — сервер подхватит изменения сам. Включать, выключать и править уровни можно на странице «Сервер».'),
+      code(BOTS_JSON), h('a', { class: 'btn btn-secondary', href: '#/admin', style: { alignSelf: 'flex-start' } }, icon('shield'), 'Сервер')) : null));
+}

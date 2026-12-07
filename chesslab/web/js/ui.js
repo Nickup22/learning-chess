@@ -1,6 +1,7 @@
 // DOM helpers and small widgets. All text goes through textContent: user content is never parsed as HTML.
 
 import { icon } from './icons.js';
+import { app } from './state.js';
 
 export function h(tag, attrs = {}, ...children) {
   const el = document.createElement(tag);
@@ -59,12 +60,20 @@ export function toast(text, { kind = 'info', timeout = 3500, actions = [], iconN
   return el;
 }
 
+const openSheets = new Set();
+
+// Close every open sheet (on navigation: a sheet belongs to the page that opened it).
+export function closeAllSheets() {
+  for (const close of [...openSheets]) close();
+}
+
 // Bottom sheet on phones, centered dialog on wide screens. Returns close().
 export function sheet(title, body, buttons = [], { onclose = null, cls = '' } = {}) {
   let closed = false;
   const close = () => {
     if (closed) return;
     closed = true;
+    openSheets.delete(close);
     overlay.classList.add('closing');
     setTimeout(() => overlay.remove(), 160);
     if (onclose) onclose();
@@ -80,6 +89,7 @@ export function sheet(title, body, buttons = [], { onclose = null, cls = '' } = 
           onclick: async () => { if ((await fn()) !== false) close(); } }, label))) : null));
   overlay.addEventListener('pointerdown', (e) => { if (e.target === overlay) close(); });
   document.body.appendChild(overlay);
+  openSheets.add(close);
   return close;
 }
 
@@ -219,4 +229,37 @@ export function plural(n, one, few, many) {
   if (m10 === 1 && m100 !== 11) return one;
   if (m10 >= 2 && m10 <= 4 && (m100 < 10 || m100 >= 20)) return few;
   return many;
+}
+
+// Main sections, for the menu of full-screen pages.
+export function navSheet() {
+  const links = [
+    ['#/', 'tab-play', 'Играть'], ['#/bots', 'bot', 'Игра с ботом'], ['#/puzzles', 'tab-puzzle', 'Задачи'],
+    ['#/analysis', 'tab-analysis', 'Разбор и анализ'], ['#/arena', 'tab-arena', 'Арена движков'], ['#/tv', 'tv', 'Смотреть'],
+    ['#/top', 'crown', 'Рейтинг'], ['#/messages', 'mail', 'Сообщения'],
+    app.me ? [`#/@/${encodeURIComponent(app.me.name)}`, 'user', 'Мой профиль'] : ['#/login', 'user', 'Войти'],
+    ['#/settings', 'settings', 'Настройки'],
+  ];
+  if (app.me && app.me.admin) links.push(['#/admin', 'shield', 'Сервер']);
+  let close = null;
+  close = sheet('Меню', h('div', { class: 'menu-grid' }, links.map(([href, ic, label]) =>
+    h('a', { class: 'menu-tile', href, onclick: () => close() }, icon(ic), h('span', {}, label)))));
+}
+
+export function goBack() {
+  // Only step back inside the app; a page opened directly goes home instead of leaving the site.
+  if (app.navDepth > 0) history.back();
+  else location.hash = '#/';
+}
+
+// Top bar of full-screen pages (game, review, puzzles): back, title, extra buttons, home and menu.
+export function pageTop(title, extra = []) {
+  const titleEl = h('div', { class: 'page-title' }, title);
+  const el = h('div', { class: 'game-top' },
+    h('button', { class: 'icon-btn', 'aria-label': 'Назад', onclick: goBack }, icon('back')),
+    titleEl, extra,
+    h('a', { class: 'icon-btn', href: '#/', 'aria-label': 'Домой' }, icon('home')),
+    h('button', { class: 'icon-btn', 'aria-label': 'Меню', onclick: navSheet }, icon('menu')));
+  el.setTitle = (text) => { titleEl.textContent = text; };
+  return el;
 }

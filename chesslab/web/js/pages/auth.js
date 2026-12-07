@@ -1,0 +1,36 @@
+// Sign in and sign up.
+
+import { signedIn } from '../app.js';
+import { api } from '../net.js';
+import { h, toast } from '../ui.js';
+
+export async function render(main, [mode], ctx) {
+  const register = mode === 'register';
+  ctx.title(register ? 'Регистрация' : 'Вход');
+  const name = h('input', { type: 'text', autocomplete: 'username', placeholder: 'Имя', required: true, maxlength: '20' });
+  const pass = h('input', { type: 'password', autocomplete: register ? 'new-password' : 'current-password', placeholder: 'Пароль', required: true });
+  const submit = h('button', { class: 'btn btn-primary btn-big btn-block', type: 'submit' }, register ? 'Создать аккаунт' : 'Войти');
+  const form = h('form', { class: 'form' }, name, pass,
+    register ? h('p', { class: 'faint', style: { fontSize: '.85rem', margin: '0' } }, 'Имя: 2–20 латинских букв, цифр, «_» или «-». Пароль — от 6 символов.') : null,
+    submit);
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    submit.disabled = true;
+    try {
+      const data = await api('POST', register ? '/api/register' : '/api/login', { username: name.value.trim(), password: pass.value });
+      await signedIn(data.user);
+      toast(register ? `Добро пожаловать, ${data.user.name}!` : `С возвращением, ${data.user.name}`, { kind: 'success' });
+      location.hash = '#/';
+    } catch (err) {
+      toast(err.message, { kind: 'error' });
+    } finally {
+      submit.disabled = false;
+    }
+  });
+  main.append(h('div', { class: 'auth-wrap' },
+    h('div', { class: 'auth-logo' }, h('span', { class: 'brand-mark' }, h('img', { src: '/static/icons/knight.svg', alt: '' })), h('h1', {}, 'ChessLab')),
+    h('div', { class: 'card' }, form),
+    h('p', { class: 'muted', style: { textAlign: 'center' } }, register ? 'Уже есть аккаунт? ' : 'Нет аккаунта? ',
+      h('a', { href: register ? '#/login' : '#/register', style: { color: 'var(--accent)', fontWeight: '850' } }, register ? 'Войти' : 'Зарегистрироваться'))));
+  name.focus();
+}

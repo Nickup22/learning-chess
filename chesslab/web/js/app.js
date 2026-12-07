@@ -4,14 +4,14 @@ import { icon } from './icons.js';
 import { api, Socket } from './net.js';
 import { sound, unlockAudio } from './sound.js';
 import { app } from './state.js';
-import { avatar, fill, h, sheet, toast } from './ui.js';
+import { avatar, closeAllSheets, fill, goBack, h, sheet, toast } from './ui.js';
 
 const TABS = [
-  ['#/', 'play', 'Играть', /^#\/($|bots|game)/],
-  ['#/puzzles', 'puzzle', 'Задачи', /^#\/puzzles/],
-  ['#/analysis', 'analysis', 'Разбор', /^#\/analysis/],
-  ['#/arena', 'trophy', 'Арена', /^#\/arena/],
-  ['#/more', 'more', 'Ещё', /^#\/(more|@|settings|admin|tv|top|messages|chat|login|register)/],
+  ['#/', 'tab-play', 'Играть', /^#\/($|bots|game)/],
+  ['#/puzzles', 'tab-puzzle', 'Задачи', /^#\/puzzles/],
+  ['#/analysis', 'tab-analysis', 'Разбор', /^#\/analysis/],
+  ['#/arena', 'tab-arena', 'Арена', /^#\/arena/],
+  ['#/more', 'tab-more', 'Ещё', /^#\/(more|@|settings|admin|tv|top|messages|chat|login|register|developers)/],
 ];
 
 const ROUTES = [
@@ -30,6 +30,7 @@ const ROUTES = [
   [/^#\/messages(?:\/([^/]+))?$/, () => import('./pages/messages.js')],
   [/^#\/chat$/, () => import('./pages/chat.js')],
   [/^#\/(login|register)$/, () => import('./pages/auth.js')],
+  [/^#\/developers$/, () => import('./pages/developers.js')],
 ];
 
 let els = {};
@@ -44,7 +45,7 @@ function buildShell() {
   els.meBox = h('a', { class: 'me-box', href: '#/login' });
   els.sidebar = h('nav', { class: 'sidebar' }, brand(), els.sidebarNav, h('div', { class: 'grow' }), els.meBox);
   els.title = h('div', { class: 'page-title' });
-  els.back = h('button', { class: 'icon-btn hidden', 'aria-label': 'Назад', onclick: () => history.back() }, icon('back'));
+  els.back = h('button', { class: 'icon-btn hidden', 'aria-label': 'Назад', onclick: goBack }, icon('back'));
   els.topAccount = h('a', { class: 'icon-btn', href: '#/login', 'aria-label': 'Профиль' }, icon('user'));
   els.topbar = h('header', { class: 'topbar' }, els.back, brand(), els.title, els.topAccount);
   els.main = h('main', { class: 'main', id: 'main' });
@@ -58,7 +59,7 @@ function renderNav() {
   const myTurn = [...ongoing.values()].some((g) => g.status === 'started' && isMyTurn(g));
   fill(els.tabbar, TABS.map(([href, ic, label, re]) =>
     h('a', { href, class: re.test(hash) ? 'active' : '' }, icon(ic), label,
-      ic === 'play' && myTurn ? h('span', { class: 'tab-dot' }) : null)));
+      ic === 'tab-play' && myTurn ? h('span', { class: 'tab-dot' }) : null)));
   const side = [
     ...TABS.slice(0, 4).map(([href, ic, label, re]) => [href, ic, label, re]),
     ['#/tv', 'tv', 'Смотреть', /^#\/tv/],
@@ -96,11 +97,19 @@ export function myGames() {
 
 async function route() {
   const hash = location.hash || '#/';
+  // Depth of this entry in the app's own history: 0 for the page the tab opened on.
+  const st = history.state;
+  if (st && typeof st.depth === 'number') app.navDepth = st.depth;
+  else {
+    app.navDepth = app.navDepth === null ? 0 : app.navDepth + 1;
+    history.replaceState({ depth: app.navDepth }, '');
+  }
   if (current) {
     for (const off of current.offs) off();
     if (current.cleanup) try { current.cleanup(); } catch (e) { console.error(e); }
     current = null;
   }
+  closeAllSheets();
   document.body.classList.remove('immersive');
   els.back.classList.add('hidden');
   renderNav();
@@ -134,6 +143,7 @@ async function route() {
     else if (cleanup) cleanup();
   } catch (err) {
     console.error(err);
+    ctx.immersive(false);
     els.main.replaceChildren(h('div', { class: 'empty' }, h('h3', {}, 'Не получилось открыть страницу'),
       h('p', { class: 'muted' }, String(err.message || err))));
   }

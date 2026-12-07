@@ -328,7 +328,7 @@ table.table { width: 100%; border-collapse: collapse; font-size: .92rem; }
 .cb .piece.fading { opacity: 0; }
 .cb .piece.appearing { opacity: 0; }
 .cb .piece.dragging { opacity: .3; }
-.piece-ghost { position: fixed; left: 0; top: 0; z-index: 100; pointer-events: none; background-size: 100% 100%; filter: drop-shadow(0 8px 10px rgba(0,0,0,.4)); }
+.piece-ghost { position: fixed; left: 0; top: 0; z-index: 100; pointer-events: none; background-size: 100% 100%; filter: drop-shadow(0 10px 10px rgba(0,0,0,.4)); transform-origin: 50% 22%; will-change: transform; }
 .cb .coord { position: absolute; font-size: clamp(8px, 2.6vw, 12px); font-weight: 900; line-height: 1; }
 .cb .coord.file { bottom: 2%; width: 12.5%; text-align: right; padding-right: 1.2%; }
 .cb .coord.rank { left: .9%; height: 12.5%; padding-top: 1%; }
@@ -351,7 +351,7 @@ table.table { width: 100%; border-collapse: collapse; font-size: .92rem; }
 
 .game { display: flex; flex-direction: column; min-height: 100dvh; }
 .game-top { display: flex; align-items: center; gap: 4px; padding: calc(6px + var(--safe-top)) 6px 4px; }
-.game-top .page-title { flex: 1; font-weight: 850; text-align: center; font-size: .95rem; color: var(--text-dim); }
+.game-top .page-title { flex: 1; min-width: 0; font-weight: 850; text-align: center; font-size: .95rem; color: var(--text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .game-board-wrap { position: relative; display: flex; gap: 6px; }
 .game-board-wrap .board-holder { flex: 1; min-width: 0; }
 .player-bar { display: flex; align-items: center; gap: 10px; padding: 8px 10px; min-height: 58px; }
@@ -439,6 +439,12 @@ table.table { width: 100%; border-collapse: collapse; font-size: .92rem; }
   .action-bar { padding: 0; }
   .coach, .offer-bar { margin: 0; }
 }
+
+.menu-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.menu-tile { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 14px 6px; border-radius: 14px; background: var(--bg-2); font-weight: 800; font-size: .82rem; text-align: center; color: var(--text-dim); min-height: 84px; }
+.menu-tile:hover { background: var(--surface-2); color: var(--text); }
+.menu-tile .icon { width: 28px; height: 28px; color: var(--text); }
+.page-pad { padding: 14px; }
 
 /* ---------- home ---------- */
 

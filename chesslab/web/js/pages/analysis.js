@@ -5,10 +5,11 @@ import { kingSquare, moveNumber, sanNode, START_FEN, turnOf } from '../chess.js'
 import { CLASS_ORDER, CLASSES, classBadge, explain } from '../classes.js';
 import { icon } from '../icons.js';
 import { api } from '../net.js';
+import { gameRow } from './profile.js';
 import { sound } from '../sound.js';
 import { app } from '../state.js';
 import {
-  avatar, fill, formatScore, h, plural, resultText, sheet, spinner, toast, toggle, winPercent,
+  avatar, empty, fill, formatScore, h, pageTop, plural, resultText, sheet, spinner, timeAgo, toast, winPercent,
 } from '../ui.js';
 
 const QUIET = new Set(['best', 'book', 'forced', 'brilliant', 'great', 'excellent']);
@@ -31,11 +32,8 @@ export async function render(main, [gameId], ctx) {
 
   // -- layout
   const root = h('div', { class: 'game' });
-  const topTitle = h('div', { class: 'page-title' }, gameId ? 'Разбор партии' : 'Анализ');
-  const topBar = h('div', { class: 'game-top' },
-    h('button', { class: 'icon-btn', 'aria-label': 'Назад', onclick: () => { if (history.length > 1) history.back(); else location.hash = '#/'; } }, icon('back')),
-    topTitle,
-    h('button', { class: 'icon-btn', 'aria-label': 'Перевернуть доску', onclick: () => { board.flip(); renderEvalBar(); renderBars(); } }, icon('flip')));
+  const topBar = pageTop(gameId ? 'Разбор партии' : 'Анализ', [
+    h('button', { class: 'icon-btn', 'aria-label': 'Перевернуть доску', onclick: () => { board.flip(); renderEvalBar(); renderBars(); } }, icon('flip'))]);
   const barTop = h('div', { class: 'player-bar' });
   const barBottom = h('div', { class: 'player-bar' });
   const evalBar = h('div', { class: 'eval-bar' }, h('div', { class: 'white-part' }), h('div', { class: 'eval-text' }));
@@ -280,8 +278,21 @@ export async function render(main, [gameId], ctx) {
 
   // -- review summary
 
+  async function renderRecent() {
+    if (!app.me) {
+      fill(reviewBox, h('div', { class: 'card' }, h('p', { class: 'muted', style: { margin: '0' } },
+        'Войдите, чтобы здесь появились ваши партии для разбора. А пока можно анализировать любую позицию или загрузить PGN.')));
+      return;
+    }
+    const games = await api('GET', `/api/users/${encodeURIComponent(app.me.name)}/games?limit=15`).catch(() => []);
+    const finished = games.filter((g) => g.status !== 'started' && g.status !== 'aborted' && g.plies > 0);
+    fill(reviewBox, h('div', { class: 'card' }, h('h3', { style: { marginBottom: '6px' } }, 'Ваши недавние партии'),
+      finished.length ? h('div', { class: 'list' }, finished.map((g) => gameRow(g, app.me.name))) :
+        h('p', { class: 'faint', style: { margin: '0' } }, 'Сыграйте партию — она появится здесь, и её можно будет разобрать.')));
+  }
+
   function renderReview() {
-    if (!gameId) { reviewBox.replaceChildren(); return; }
+    if (!gameId) { renderRecent(); return; }
     if (!analysis) return;
     const s = analysis.summary;
     const white = game.white.name, black = game.black.name;
@@ -464,17 +475,18 @@ export async function render(main, [gameId], ctx) {
     try {
       game = await api('GET', `/api/games/${gameId}`);
     } catch {
-      fill(main, h('div', { class: 'empty' }, h('h3', {}, 'Партия не найдена'), h('a', { class: 'btn btn-primary', href: '#/analysis' }, 'Открыть анализ')));
+      fill(main, topBar, empty('alert', 'Партия не найдена', null, h('a', { class: 'btn btn-primary', href: '#/analysis' }, 'Открыть анализ')));
+      board.destroy();
       return null;
     }
     line.initialFen = game.initialFen; line.moves = game.moves; line.san = game.san; line.fens = game.fens;
     analysis = game.analysis || null;
     const mine = app.me && (game.black.id === app.me.id) ? 'black' : 'white';
     board.setOrientation(mine);
-    topTitle.textContent = `${game.white.name} — ${game.black.name}`;
+    topBar.setTitle(`${game.white.name} — ${game.black.name}`);
     ctx.title(`Разбор: ${game.white.name} — ${game.black.name}`, { back: true });
     if (game.status === 'started') {
-      fill(main, h('div', { class: 'empty' }, h('h3', {}, 'Партия ещё идёт'), h('a', { class: 'btn btn-primary', href: `#/game/${gameId}` }, 'Смотреть партию')));
+      fill(main, topBar, empty('clock', 'Партия ещё идёт', 'Разбор будет доступен, когда она закончится.', h('a', { class: 'btn btn-primary', href: `#/game/${gameId}` }, 'Смотреть партию')));
       board.destroy();
       return null;
     }
@@ -486,7 +498,8 @@ export async function render(main, [gameId], ctx) {
     reviewBox.append(prompt);
     const status = await api('GET', `/api/games/${gameId}/analysis`).catch(() => null);
     if (status && status.status === 'running') showProgress(prompt, status.done, status.total, status.queue);
-    if (location.hash.includes('review')) requestReview(prompt);
+    // Opening the review of a finished game starts the analysis right away (signed-in users).
+    else if (app.me) requestReview(prompt);
   }
   cursor = 0;
   renderTools();

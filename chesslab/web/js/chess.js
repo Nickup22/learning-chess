@@ -6,7 +6,6 @@ import { pieceURL } from './pieces.js';
 export const START_FEN = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
 export const FILES = 'abcdefgh';
 const VALUES = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
-const START_COUNT = { p: 8, n: 2, b: 2, r: 2, q: 1 };
 
 export function squareIndex(name) {            // a1 = 0 ... h8 = 63
   return FILES.indexOf(name[0]) + (Number(name[1]) - 1) * 8;
@@ -40,8 +39,7 @@ export function kingSquare(fen, color) {
   return i >= 0 ? squareName(i) : null;
 }
 
-// Pieces each side has captured (by piece letter of the captured piece) and the material balance.
-export function material(fen) {
+function countPieces(fen) {
   const counts = { w: {}, b: {} };
   for (const p of parsePlacement(fen)) {
     if (!p) continue;
@@ -49,16 +47,24 @@ export function material(fen) {
     const t = p.toLowerCase();
     counts[side][t] = (counts[side][t] || 0) + 1;
   }
+  return counts;
+}
+
+// Pieces each side has captured since `initialFen` (the start position by default) and the
+// material balance (> 0: White is ahead).
+export function material(fen, initialFen = START_FEN) {
+  const now = countPieces(fen);
+  const start = countPieces(initialFen || START_FEN);
   const captured = { white: [], black: [] };   // pieces captured BY white / BY black
   let score = 0;
   for (const t of ['q', 'r', 'b', 'n', 'p']) {
-    const w = counts.w[t] || 0, b = counts.b[t] || 0;
+    const w = now.w[t] || 0, b = now.b[t] || 0;
     score += (w - b) * VALUES[t];
     // Promotions can push a count above the start; then nothing of that type is "captured".
-    for (let i = 0; i < Math.max(0, START_COUNT[t] - b); i++) captured.white.push(t);
-    for (let i = 0; i < Math.max(0, START_COUNT[t] - w); i++) captured.black.push(t.toUpperCase());
+    for (let i = 0; i < Math.max(0, (start.b[t] || 0) - b); i++) captured.white.push(t);
+    for (let i = 0; i < Math.max(0, (start.w[t] || 0) - w); i++) captured.black.push(t.toUpperCase());
   }
-  return { captured, advantage: score };   // advantage > 0: White is ahead
+  return { captured, advantage: score };
 }
 
 const SAN_PIECE = /^([KQRBN])/;
