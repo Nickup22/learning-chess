@@ -33,7 +33,8 @@ export async function render(main, [mode], ctx) {
   const tabs = app.me ? segmented([['', 'Задачи'], ['mistakes', 'Мои ошибки']], mistakes ? 'mistakes' : '',
     (v) => { location.hash = v ? '#/puzzles/mistakes' : '#/puzzles'; }) : null;
   const boardArea = h('div', { class: 'game-board-wrap' }, holder);
-  const sidePanel = h('div', { class: 'side-panel', style: { gap: '8px' } }, banner, info, actions);
+  // Buttons first: the feedback banner changes height with its text, so it goes below them.
+  const sidePanel = h('div', { class: 'side-panel', style: { gap: '8px' } }, actions, banner, info);
   let emptyBox = null;
   root.append(h('div', { class: 'game-main' }, top, tabs ? h('div', { style: { padding: '0 10px 8px' } }, tabs) : null, boardArea), sidePanel);
 

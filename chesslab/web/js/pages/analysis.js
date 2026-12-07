@@ -50,8 +50,10 @@ export async function render(main, [gameId], ctx) {
   const reviewBox = h('div', { class: 'stack' });
   const tools = h('div', { class: 'row' });
   const gameMain = h('div', { class: 'game-main' }, topBar, barTop, h('div', { class: 'game-board-wrap' }, evalBar, holder), barBottom);
+  // The step buttons come first so they never move: the coach text and the variation bar change
+  // height from move to move, and they sit below the buttons.
   const side = h('div', { class: 'side-panel', style: { gap: '10px', padding: '10px' } },
-    coach, variationBar, navBar, movesBox, engineBox, tools, reviewBox);
+    navBar, coach, variationBar, movesBox, engineBox, tools, reviewBox);
   root.append(gameMain, side);
   fill(main, spinner());
 
@@ -174,7 +176,9 @@ export async function render(main, [gameId], ctx) {
   function renderEvalBar() {
     const score = currentScore();
     evalBar.classList.toggle('flipped', board.orientation === 'black');
-    evalBar.classList.toggle('hidden', !score && !engineOn && !analysis);
+    // Blank, not hidden: the bar keeps its width, so the board never changes size (and the controls
+    // never move) when the score or the engine comes and goes.
+    evalBar.classList.toggle('blank', !score && !engineOn && !analysis);
     const pct = winPercent(score);
     evalBar.querySelector('.white-part').style.height = `${pct}%`;
     const text = evalBar.querySelector('.eval-text');

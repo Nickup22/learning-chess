@@ -375,10 +375,14 @@ table.table { width: 100%; border-collapse: collapse; font-size: .92rem; }
 .eval-bar .white-part { position: absolute; left: 0; right: 0; bottom: 0; background: #f1eee6; transition: height .4s ease; }
 .eval-bar .eval-text { position: absolute; left: 0; right: 0; font-size: 9px; font-weight: 900; text-align: center; writing-mode: vertical-rl; transform: rotate(180deg); padding: 3px 0; }
 .eval-bar.flipped { transform: rotate(180deg); }
+.eval-bar.blank { visibility: hidden; }
 .eval-bar.flipped .eval-text { transform: none; }
 
-.status-line { padding: 8px 12px; text-align: center; font-weight: 800; color: var(--text-dim); min-height: 38px; display: flex; align-items: center; justify-content: center; gap: 8px; }
+/* One line tall: the chip and the "back to the current position" button fit inside 38px, so the
+   status line never pushes the controls below it. */
+.status-line { padding: 4px 12px; text-align: center; font-weight: 800; color: var(--text-dim); min-height: 38px; display: flex; align-items: center; justify-content: center; gap: 8px; }
 .status-line.attention { color: var(--text); }
+.status-line .btn-small { min-height: 30px; }
 .status-line .premove-chip { box-shadow: inset 0 0 0 2px rgba(214, 86, 62, .7); }
 .coach { display: flex; align-items: center; gap: 10px; padding: 10px 12px; margin: 6px 10px 0; border-radius: 12px; background: var(--surface); font-weight: 750; }
 .coach .class-badge { width: 28px; height: 28px; }
@@ -437,7 +441,8 @@ table.table { width: 100%; border-collapse: collapse; font-size: .92rem; }
   .game-board-wrap { max-width: min(calc(100vh - 170px), 820px); width: 100%; margin: 0 auto; }
   .game-main .player-bar { max-width: min(calc(100vh - 170px), 820px); width: 100%; margin: 0 auto; padding: 8px 0; }
   .side-panel { background: var(--surface); border-radius: var(--radius); padding: 12px; gap: 10px; position: sticky; top: 74px; }
-  .side-panel .moves-strip { flex-wrap: wrap; max-height: 280px; overflow-y: auto; background: var(--bg-2); border-radius: 10px; }
+  /* A fixed height: the list scrolls instead of growing, so the controls below it stay in place. */
+  .side-panel .moves-strip { flex-wrap: wrap; align-content: flex-start; height: 180px; overflow-y: auto; background: var(--bg-2); border-radius: 10px; }
   .action-bar { padding: 0; }
   .coach, .offer-bar { margin: 0; }
 }

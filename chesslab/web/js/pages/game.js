@@ -48,7 +48,8 @@ export async function render(main, [id], ctx) {
   const moves = h('div', { class: 'moves-strip' });
   const actions = h('div', { class: 'action-bar' });
   const gameMain = h('div', { class: 'game-main' }, topBar, bars.top.el, boardWrap, bars.bottom.el);
-  const side = h('div', { class: 'side-panel' }, statusLine, offerBar, coach, movesNav(), actions);
+  // The step buttons stay put: offers and coach text come and go below them.
+  const side = h('div', { class: 'side-panel' }, statusLine, movesNav(), offerBar, coach, actions);
   root.append(gameMain, side);
 
   function movesNav() {
