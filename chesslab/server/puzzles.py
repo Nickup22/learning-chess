@@ -106,5 +106,20 @@ def check_solution(row, played: list[str]) -> dict:
     return {"status": "continue", "reply": reply}
 
 
+def solution_moves(row) -> list[str]:
+    moves = row["moves"].split()
+    return moves[1:] if row["setup"] else moves
+
+
+def next_expected(row, played: list[str]) -> str | None:
+    """The solution move expected after the player's (correct) moves so far, or None."""
+    solution = solution_moves(row)
+    for k, uci in enumerate(played):
+        if 2 * k >= len(solution) or solution[2 * k] != uci:
+            return None
+    idx = 2 * len(played)
+    return solution[idx] if idx < len(solution) else None
+
+
 def pick(rows):
     return random.choice(rows) if rows else None

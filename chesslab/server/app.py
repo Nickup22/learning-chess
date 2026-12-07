@@ -29,7 +29,7 @@ from .engines import ASSIST, EVAL, EngineService, EngineSpec
 from .game import GameError, LiveGame, Player, TimeControl, color_name, row_extra, row_profile, row_to_json, row_to_pgn
 from .hub import Conn, Hub
 from .lobby import Challenge, Seek, SeekPool, assign_colors
-from .puzzles import check_solution, pick, puzzle_json
+from .puzzles import check_solution, next_expected, pick, puzzle_json, solution_moves
 from .tournaments import DEFAULT_ARENA_GAMES, TournamentDirector
 
 log = logging.getLogger("chesslab.server")
@@ -363,6 +363,8 @@ class ChessServer:
         r = self.router
         r.add("GET", "/", self.http_index)
         r.add("GET", "/static/{path:path}", self.http_static)
+        r.add("GET", "/sw.js", lambda req: self._static_file("sw.js", req))
+        r.add("GET", "/manifest.webmanifest", lambda req: self._static_file("manifest.webmanifest", req))
         r.add("GET", "/game/{id}", lambda req: self._redirect(f"/#/game/{req.params['id']}"))
         r.add("GET", "/@/{name}", lambda req: self._redirect(f"/#/@/{req.params['name']}"))
         r.add("GET", "/api/health", self.http_health)
@@ -395,6 +397,8 @@ class ChessServer:
         r.add("GET", "/api/puzzles/next", self.http_next_puzzle)
         r.add("GET", "/api/puzzles/{id}", self.http_puzzle)
         r.add("POST", "/api/puzzles/{id}/check", self.http_check_puzzle)
+        r.add("POST", "/api/puzzles/{id}/hint", self.http_puzzle_hint)
+        r.add("POST", "/api/puzzles/{id}/solution", self.http_puzzle_solution)
         r.add("GET", "/api/training/mistakes", self.http_mistakes)
         r.add("GET", "/api/tournaments", self.http_tournaments)
         r.add("POST", "/api/tournaments", self.http_create_tournament)
@@ -411,6 +415,9 @@ class ChessServer:
 
     async def http_index(self, req: Request) -> Response:
         return self.static.response("index.html", req)
+
+    async def _static_file(self, name: str, req: Request) -> Response:
+        return self.static.response(name, req)
 
     async def http_static(self, req: Request) -> Response:
         return self.static.response(req.params["path"], req)
@@ -799,6 +806,47 @@ class ChessServer:
                     result["ratingDiff"] = round(new_me.rating) - round(me.rating)
         return Response.json(result)
 
+    def _puzzle_or_404(self, req: Request):
+        row = self.db.get_puzzle(_int(req.params["id"], -1, -1, 1 << 62))
+        if row is None:
+            raise HttpError(404, "задача не найдена", "not_found")
+        return row
+
+    def _forfeit_puzzle(self, req: Request, row, rated_loss: bool) -> dict:
+        """A hint makes the puzzle unrated for this user; giving up also counts as a loss."""
+        user, via = self.request_user(req)
+        result = {}
+        if user is None or (via == "cookie" and not self._same_origin(req)):
+            return result
+        first = self.db.get_attempt(user["id"], row["id"]) is None
+        self.db.record_attempt(user["id"], row["id"], False)
+        if first and rated_loss and row["source"] != "mistake":
+            r = self.db.get_rating(user["id"], "puzzle")
+            me = Glicko(r["rating"], r["rd"], r["vol"])
+            pz = Glicko(row["rating"], row["rd"], row["vol"])
+            new_me = glicko2_update(me, [(pz, 0.0)])
+            self.db.save_rating(user["id"], "puzzle", new_me, 0.0)
+            self.db.update_puzzle_rating(row["id"], glicko2_update(pz, [(me, 1.0)]))
+            result.update(rating=round(new_me.rating), ratingDiff=round(new_me.rating) - round(me.rating))
+        return result
+
+    async def http_puzzle_hint(self, req: Request) -> Response:
+        row = self._puzzle_or_404(req)
+        played = req.json().get("moves") or []
+        if not isinstance(played, list) or not all(isinstance(m, str) for m in played):
+            raise HttpError(400, "moves must be a list", "invalid")
+        expected = next_expected(row, played)
+        if expected is None:
+            raise HttpError(400, "подсказки для этой позиции нет", "invalid")
+        self._forfeit_puzzle(req, row, rated_loss=False)
+        return Response.json({"square": expected[:2]})
+
+    async def http_puzzle_solution(self, req: Request) -> Response:
+        row = self._puzzle_or_404(req)
+        result = {"solution": solution_moves(row)}
+        result.update(self._forfeit_puzzle(req, row, rated_loss=True))
+        return Response.json(result)
+
     async def http_mistakes(self, req: Request) -> Response:
         user = self._require_user(req)
         rows = self.db.mistake_puzzles(user["id"], unsolved_only=False, limit=200)
@@ -1010,6 +1058,8 @@ class ChessServer:
             if handler is None:
                 raise GameError("unknown_type", f"unknown message type {msg.get('t')!r}")
             reply = await handler(conn, msg)
+            if reply is None and ref is not None:
+                reply = {"t": "ack"}   # every request that carries an id gets an answer
             if reply is not None:
                 if ref is not None:
                     reply["re"] = ref

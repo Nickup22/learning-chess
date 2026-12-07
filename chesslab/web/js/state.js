@@ -1,0 +1,45 @@
+// Shared client state: the signed-in user, the socket and the user's settings.
+
+const DEFAULTS = {
+  sound: true,
+  theme: 'forest',          // board colors
+  coords: true,
+  legalDots: true,
+  animation: 200,           // ms; 0 = off
+  autoQueen: false,
+  confirmResign: true,
+  assistEval: false,        // eval bar in games against bots
+  assistReview: true,       // classify my moves right after I play them (games against bots)
+};
+
+const KEY = 'chesslab.settings';
+let values = { ...DEFAULTS };
+try {
+  values = { ...DEFAULTS, ...JSON.parse(localStorage.getItem(KEY) || '{}') };
+} catch { /* private mode */ }
+const listeners = new Set();
+
+export const settings = {
+  get: (key) => values[key],
+  set(key, value) {
+    values[key] = value;
+    try { localStorage.setItem(KEY, JSON.stringify(values)); } catch { /* ignore */ }
+    for (const fn of listeners) fn(key, value);
+  },
+  on(fn) { listeners.add(fn); return () => listeners.delete(fn); },
+};
+
+export const BOARD_THEMES = {
+  forest: { name: 'Лес', light: '#ebe7d0', dark: '#78985a' },
+  wood: { name: 'Дерево', light: '#efd9b5', dark: '#b58863' },
+  sea: { name: 'Море', light: '#dfe8ee', dark: '#7c9db5' },
+  dusk: { name: 'Сумерки', light: '#d9d2e9', dark: '#8a79b0' },
+  stone: { name: 'Камень', light: '#d6d4cf', dark: '#8c8a85' },
+};
+
+export const app = {
+  me: null,          // the signed-in user (from /api/me and welcome)
+  socket: null,
+  engine: null,      // the server's analysis engine name
+  installPrompt: null,
+};

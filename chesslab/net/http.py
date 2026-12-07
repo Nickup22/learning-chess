@@ -27,6 +27,9 @@ SECURITY_HEADERS = [
     ("Referrer-Policy", "same-origin"),
     ("X-Frame-Options", "DENY"),
 ]
+mimetypes.add_type("application/manifest+json", ".webmanifest")
+mimetypes.add_type("font/woff2", ".woff2")
+
 HTML_CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
             "img-src 'self' data:; connect-src 'self' ws: wss:; frame-ancestors 'none'; base-uri 'none'")
 
@@ -171,7 +174,7 @@ class StaticFiles:
         ctype = mimetypes.guess_type(full)[0] or "application/octet-stream"
         if full.endswith(".js") or full.endswith(".mjs"):
             ctype = "text/javascript"
-        if ctype.startswith("text/") or ctype in ("application/json", "image/svg+xml"):
+        if ctype.startswith("text/") or ctype in ("application/json", "image/svg+xml", "application/manifest+json"):
             ctype += "; charset=utf-8"
         if ctype.startswith("text/html"):
             headers.append(("Content-Security-Policy", HTML_CSP))
