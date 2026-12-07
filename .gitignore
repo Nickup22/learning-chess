@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+*.egg-info/
+build/
+dist/
+.venv/
+data/
+*.sqlite3
+*.sqlite3-*
+*.pgn.tmp

@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "chesslab"
+dynamic = ["version"]
+description = "Self-hosted chess platform and engine lab: server, web client, UCI engine and open protocol"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Topic :: Games/Entertainment :: Board Games",
+]
+
+[project.scripts]
+chesslab = "chesslab.__main__:main"
+
+[tool.setuptools.dynamic]
+version = { attr = "chesslab.__version__" }
+
+[tool.setuptools.packages.find]
+include = ["chesslab*"]
+
+[tool.setuptools.package-data]
+chesslab = ["web/*.html", "web/css/*", "web/js/*"]

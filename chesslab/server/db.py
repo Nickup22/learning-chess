@@ -1,0 +1,382 @@
+"""SQLite storage (stdlib sqlite3). All calls are synchronous and fast; the server
+runs them on the event loop thread, which keeps the code simple for a single-node server."""
+
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import time
+
+from ..rating import DEFAULT_RATING, DEFAULT_RD, DEFAULT_VOL, Glicko
+
+MIGRATIONS = [
+    # 1: initial schema
+    """
+    CREATE TABLE users (
+        id INTEGER PRIMARY KEY,
+        username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+        password_hash TEXT,
+        created_at REAL NOT NULL,
+        last_seen REAL,
+        is_bot INTEGER NOT NULL DEFAULT 0,
+        builtin INTEGER NOT NULL DEFAULT 0,
+        title TEXT,
+        bio TEXT NOT NULL DEFAULT '',
+        disabled INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE ratings (
+        user_id INTEGER NOT NULL REFERENCES users(id),
+        perf TEXT NOT NULL,
+        rating REAL NOT NULL,
+        rd REAL NOT NULL,
+        vol REAL NOT NULL,
+        games INTEGER NOT NULL DEFAULT 0,
+        wins INTEGER NOT NULL DEFAULT 0,
+        losses INTEGER NOT NULL DEFAULT 0,
+        draws INTEGER NOT NULL DEFAULT 0,
+        updated_at REAL,
+        PRIMARY KEY (user_id, perf)
+    );
+    CREATE INDEX ratings_perf ON ratings(perf, rating);
+    CREATE TABLE tokens (
+        id INTEGER PRIMARY KEY,
+        token_hash TEXT NOT NULL UNIQUE,
+        user_id INTEGER NOT NULL REFERENCES users(id),
+        kind TEXT NOT NULL,
+        name TEXT NOT NULL DEFAULT '',
+        created_at REAL NOT NULL,
+        expires_at REAL,
+        last_used REAL
+    );
+    CREATE TABLE games (
+        id TEXT PRIMARY KEY,
+        source TEXT NOT NULL,
+        white_id INTEGER,
+        black_id INTEGER,
+        white_name TEXT NOT NULL,
+        black_name TEXT NOT NULL,
+        white_rating INTEGER,
+        black_rating INTEGER,
+        white_diff INTEGER,
+        black_diff INTEGER,
+        rated INTEGER NOT NULL DEFAULT 0,
+        perf TEXT,
+        tc_base INTEGER,
+        tc_inc INTEGER,
+        initial_fen TEXT NOT NULL,
+        moves TEXT NOT NULL DEFAULT '',
+        clock_log TEXT NOT NULL DEFAULT '',
+        clock_white INTEGER,
+        clock_black INTEGER,
+        status TEXT NOT NULL,
+        result TEXT NOT NULL DEFAULT '*',
+        headers TEXT,
+        owner_id INTEGER,
+        created_at REAL NOT NULL,
+        ended_at REAL,
+        updated_at REAL
+    );
+    CREATE INDEX games_white ON games(white_id, created_at);
+    CREATE INDEX games_black ON games(black_id, created_at);
+    CREATE INDEX games_owner ON games(owner_id, created_at);
+    CREATE INDEX games_status ON games(status);
+    CREATE TABLE chat (
+        id INTEGER PRIMARY KEY,
+        room TEXT NOT NULL,
+        user_id INTEGER,
+        username TEXT NOT NULL,
+        text TEXT NOT NULL,
+        ts REAL NOT NULL
+    );
+    CREATE INDEX chat_room ON chat(room, id);
+    CREATE TABLE analysis (
+        game_id TEXT PRIMARY KEY,
+        engine TEXT,
+        depth INTEGER,
+        data TEXT NOT NULL,
+        created_at REAL NOT NULL
+    );
+    CREATE TABLE puzzles (
+        id INTEGER PRIMARY KEY,
+        ext_id TEXT UNIQUE,
+        fen TEXT NOT NULL,
+        moves TEXT NOT NULL,
+        setup INTEGER NOT NULL DEFAULT 1,
+        rating REAL NOT NULL,
+        rd REAL NOT NULL,
+        vol REAL NOT NULL,
+        plays INTEGER NOT NULL DEFAULT 0,
+        themes TEXT NOT NULL DEFAULT '',
+        source TEXT NOT NULL,
+        game_id TEXT,
+        owner_id INTEGER,
+        created_at REAL NOT NULL
+    );
+    CREATE INDEX puzzles_rating ON puzzles(source, rating);
+    CREATE INDEX puzzles_owner ON puzzles(owner_id, source);
+    CREATE TABLE puzzle_attempts (
+        user_id INTEGER NOT NULL,
+        puzzle_id INTEGER NOT NULL,
+        win INTEGER NOT NULL,
+        ts REAL NOT NULL,
+        PRIMARY KEY (user_id, puzzle_id)
+    );
+    """,
+]
+
+
+class Database:
+    def __init__(self, path: str):
+        if path != ":memory:":
+            os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+        self.conn = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
+        self.conn.row_factory = sqlite3.Row
+        self.conn.execute("PRAGMA foreign_keys = ON")
+        if path != ":memory:":
+            self.conn.execute("PRAGMA journal_mode = WAL")
+            self.conn.execute("PRAGMA synchronous = NORMAL")
+        self._migrate()
+
+    def _migrate(self) -> None:
+        version = self.conn.execute("PRAGMA user_version").fetchone()[0]
+        for i, sql in enumerate(MIGRATIONS[version:], start=version + 1):
+            with self.transaction():
+                for stmt in _split_sql(sql):
+                    self.conn.execute(stmt)
+                self.conn.execute(f"PRAGMA user_version = {i}")
+
+    def transaction(self):
+        return _Transaction(self.conn)
+
+    def close(self) -> None:
+        self.conn.close()
+
+    def _one(self, sql: str, args=()):
+        return self.conn.execute(sql, args).fetchone()
+
+    def _all(self, sql: str, args=()):
+        return self.conn.execute(sql, args).fetchall()
+
+    # -- users -------------------------------------------------------------------
+
+    def create_user(self, username: str, password_hash: str | None, is_bot: bool = False,
+                    builtin: bool = False, bio: str = "", title: str | None = None) -> int:
+        cur = self.conn.execute(
+            "INSERT INTO users (username, password_hash, created_at, is_bot, builtin, bio, title) VALUES (?,?,?,?,?,?,?)",
+            (username, password_hash, time.time(), int(is_bot), int(builtin), bio, title))
+        return cur.lastrowid
+
+    def get_user(self, user_id: int):
+        return self._one("SELECT * FROM users WHERE id = ?", (user_id,))
+
+    def get_user_by_name(self, username: str):
+        return self._one("SELECT * FROM users WHERE username = ?", (username,))
+
+    def update_user(self, user_id: int, **fields) -> None:
+        allowed = {"password_hash", "last_seen", "is_bot", "builtin", "title", "bio", "disabled"}
+        keys = [k for k in fields if k in allowed]
+        if keys:
+            self.conn.execute(f"UPDATE users SET {', '.join(k + ' = ?' for k in keys)} WHERE id = ?",
+                              [fields[k] for k in keys] + [user_id])
+
+    def list_bots(self):
+        return self._all("SELECT * FROM users WHERE is_bot = 1 AND disabled = 0 ORDER BY builtin DESC, username")
+
+    def search_users(self, prefix: str, limit: int = 10):
+        return self._all("SELECT * FROM users WHERE username LIKE ? ESCAPE '\\' ORDER BY username LIMIT ?",
+                         (prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%", limit))
+
+    def count_user_games(self, user_id: int) -> int:
+        return self._one("SELECT COUNT(*) FROM games WHERE (white_id = ? OR black_id = ?) AND source = 'live'",
+                         (user_id, user_id))[0]
+
+    # -- ratings -------------------------------------------------------------------
+
+    def get_rating(self, user_id: int, perf: str):
+        row = self._one("SELECT * FROM ratings WHERE user_id = ? AND perf = ?", (user_id, perf))
+        if row is None:
+            return {"perf": perf, "rating": DEFAULT_RATING, "rd": DEFAULT_RD, "vol": DEFAULT_VOL,
+                    "games": 0, "wins": 0, "losses": 0, "draws": 0, "updated_at": None}
+        return dict(row)
+
+    def get_ratings(self, user_id: int) -> dict:
+        return {row["perf"]: dict(row) for row in self._all("SELECT * FROM ratings WHERE user_id = ?", (user_id,))}
+
+    def save_rating(self, user_id: int, perf: str, glicko: Glicko, score: float | None) -> None:
+        win, loss, draw = (score == 1.0), (score == 0.0), (score == 0.5)
+        self.conn.execute(
+            """INSERT INTO ratings (user_id, perf, rating, rd, vol, games, wins, losses, draws, updated_at)
+               VALUES (?,?,?,?,?,?,?,?,?,?)
+               ON CONFLICT(user_id, perf) DO UPDATE SET rating=excluded.rating, rd=excluded.rd, vol=excluded.vol,
+                 games=games+excluded.games, wins=wins+excluded.wins, losses=losses+excluded.losses,
+                 draws=draws+excluded.draws, updated_at=excluded.updated_at""",
+            (user_id, perf, glicko.rating, glicko.rd, glicko.vol, int(score is not None), int(win), int(loss),
+             int(draw), time.time()))
+
+    def leaderboard(self, perf: str, limit: int = 50):
+        return self._all(
+            """SELECT u.username, u.is_bot, u.title, r.* FROM ratings r JOIN users u ON u.id = r.user_id
+               WHERE r.perf = ? AND r.games > 0 AND u.disabled = 0 ORDER BY r.rating DESC LIMIT ?""", (perf, limit))
+
+    # -- tokens --------------------------------------------------------------------
+
+    def add_token(self, token_hash: str, user_id: int, kind: str, name: str = "", expires_at: float | None = None) -> int:
+        cur = self.conn.execute(
+            "INSERT INTO tokens (token_hash, user_id, kind, name, created_at, expires_at) VALUES (?,?,?,?,?,?)",
+            (token_hash, user_id, kind, name, time.time(), expires_at))
+        return cur.lastrowid
+
+    def user_for_token(self, token_hash: str):
+        row = self._one(
+            """SELECT u.*, t.id AS token_id, t.kind AS token_kind, t.expires_at AS token_expires
+               FROM tokens t JOIN users u ON u.id = t.user_id WHERE t.token_hash = ?""", (token_hash,))
+        if row is None or row["disabled"]:
+            return None
+        if row["token_expires"] is not None and row["token_expires"] < time.time():
+            self.conn.execute("DELETE FROM tokens WHERE id = ?", (row["token_id"],))
+            return None
+        return row
+
+    def touch_token(self, token_id: int) -> None:
+        self.conn.execute("UPDATE tokens SET last_used = ? WHERE id = ?", (time.time(), token_id))
+
+    def delete_token_hash(self, token_hash: str) -> None:
+        self.conn.execute("DELETE FROM tokens WHERE token_hash = ?", (token_hash,))
+
+    def list_tokens(self, user_id: int, kind: str = "api"):
+        return self._all("SELECT id, name, created_at, last_used FROM tokens WHERE user_id = ? AND kind = ? ORDER BY id",
+                         (user_id, kind))
+
+    def delete_token(self, user_id: int, token_id: int) -> bool:
+        return self.conn.execute("DELETE FROM tokens WHERE id = ? AND user_id = ?", (token_id, user_id)).rowcount > 0
+
+    # -- games ---------------------------------------------------------------------
+
+    def insert_game(self, row: dict) -> None:
+        keys = list(row)
+        self.conn.execute(f"INSERT INTO games ({', '.join(keys)}) VALUES ({', '.join('?' for _ in keys)})",
+                          [row[k] for k in keys])
+
+    def update_game(self, game_id: str, **fields) -> None:
+        fields["updated_at"] = time.time()
+        keys = list(fields)
+        self.conn.execute(f"UPDATE games SET {', '.join(k + ' = ?' for k in keys)} WHERE id = ?",
+                          [fields[k] for k in keys] + [game_id])
+
+    def get_game(self, game_id: str):
+        return self._one("SELECT * FROM games WHERE id = ?", (game_id,))
+
+    def game_exists(self, game_id: str) -> bool:
+        return self._one("SELECT 1 FROM games WHERE id = ?", (game_id,)) is not None
+
+    def user_games(self, user_id: int, limit: int = 20, offset: int = 0, include_imported: bool = True):
+        sql = """SELECT * FROM games WHERE (white_id = ? OR black_id = ?) AND status != 'started'"""
+        args = [user_id, user_id]
+        if include_imported:
+            sql = """SELECT * FROM games WHERE ((white_id = ? OR black_id = ?) AND status != 'started')
+                     OR owner_id = ?"""
+            args.append(user_id)
+        sql += " ORDER BY created_at DESC LIMIT ? OFFSET ?"
+        return self._all(sql, args + [limit, offset])
+
+    def started_games(self):
+        return self._all("SELECT * FROM games WHERE status = 'started'")
+
+    def recent_games(self, limit: int = 20):
+        return self._all("SELECT * FROM games WHERE source = 'live' AND status NOT IN ('started', 'aborted') "
+                         "ORDER BY ended_at DESC LIMIT ?", (limit,))
+
+    # -- chat ----------------------------------------------------------------------
+
+    def add_chat(self, room: str, user_id: int | None, username: str, text: str, ts: float) -> int:
+        return self.conn.execute("INSERT INTO chat (room, user_id, username, text, ts) VALUES (?,?,?,?,?)",
+                                 (room, user_id, username, text, ts)).lastrowid
+
+    def chat_history(self, room: str, limit: int = 50):
+        rows = self._all("SELECT * FROM chat WHERE room = ? ORDER BY id DESC LIMIT ?", (room, limit))
+        return list(reversed(rows))
+
+    def dm_partners(self, user_id: int):
+        prefix = "dm:"
+        rows = self._all("SELECT room, MAX(ts) AS ts FROM chat WHERE room LIKE ? AND (room LIKE ? OR room LIKE ?) "
+                         "GROUP BY room ORDER BY ts DESC LIMIT 50",
+                         (prefix + "%", f"dm:{user_id}:%", f"dm:%:{user_id}"))
+        return rows
+
+    # -- analysis ------------------------------------------------------------------
+
+    def save_analysis(self, game_id: str, engine: str, depth: int, data: dict) -> None:
+        self.conn.execute(
+            "INSERT OR REPLACE INTO analysis (game_id, engine, depth, data, created_at) VALUES (?,?,?,?,?)",
+            (game_id, engine, depth, json.dumps(data, separators=(",", ":")), time.time()))
+
+    def get_analysis(self, game_id: str):
+        row = self._one("SELECT * FROM analysis WHERE game_id = ?", (game_id,))
+        if row is None:
+            return None
+        return {"engine": row["engine"], "depth": row["depth"], "createdAt": int(row["created_at"] * 1000),
+                **json.loads(row["data"])}
+
+    # -- puzzles -------------------------------------------------------------------
+
+    def add_puzzle(self, fen: str, moves: str, rating: float, source: str, themes: str = "", setup: bool = True,
+                   ext_id: str | None = None, game_id: str | None = None, owner_id: int | None = None,
+                   rd: float = 150.0) -> int | None:
+        cur = self.conn.execute(
+            """INSERT OR IGNORE INTO puzzles (ext_id, fen, moves, setup, rating, rd, vol, themes, source, game_id,
+               owner_id, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (ext_id, fen, moves, int(setup), rating, rd, DEFAULT_VOL, themes, source, game_id, owner_id, time.time()))
+        return cur.lastrowid if cur.rowcount else None
+
+    def get_puzzle(self, puzzle_id: int):
+        return self._one("SELECT * FROM puzzles WHERE id = ?", (puzzle_id,))
+
+    def puzzle_candidates(self, user_id: int | None, low: float, high: float, limit: int = 40):
+        if user_id is None:
+            return self._all("SELECT * FROM puzzles WHERE source != 'mistake' AND rating BETWEEN ? AND ? LIMIT ?",
+                             (low, high, limit))
+        return self._all(
+            """SELECT * FROM puzzles WHERE source != 'mistake' AND rating BETWEEN ? AND ?
+               AND id NOT IN (SELECT puzzle_id FROM puzzle_attempts WHERE user_id = ?) LIMIT ?""",
+            (low, high, user_id, limit))
+
+    def mistake_puzzles(self, user_id: int, unsolved_only: bool = True, limit: int = 100):
+        sql = "SELECT * FROM puzzles WHERE source = 'mistake' AND owner_id = ?"
+        if unsolved_only:
+            sql += " AND id NOT IN (SELECT puzzle_id FROM puzzle_attempts WHERE user_id = ? AND win = 1)"
+            return self._all(sql + " ORDER BY id DESC LIMIT ?", (user_id, user_id, limit))
+        return self._all(sql + " ORDER BY id DESC LIMIT ?", (user_id, limit))
+
+    def count_puzzles(self) -> int:
+        return self._one("SELECT COUNT(*) FROM puzzles WHERE source != 'mistake'")[0]
+
+    def get_attempt(self, user_id: int, puzzle_id: int):
+        return self._one("SELECT * FROM puzzle_attempts WHERE user_id = ? AND puzzle_id = ?", (user_id, puzzle_id))
+
+    def record_attempt(self, user_id: int, puzzle_id: int, win: bool) -> None:
+        self.conn.execute(
+            """INSERT INTO puzzle_attempts (user_id, puzzle_id, win, ts) VALUES (?,?,?,?)
+               ON CONFLICT(user_id, puzzle_id) DO UPDATE SET win = MAX(win, excluded.win), ts = excluded.ts""",
+            (user_id, puzzle_id, int(win), time.time()))
+
+    def update_puzzle_rating(self, puzzle_id: int, glicko: Glicko) -> None:
+        self.conn.execute("UPDATE puzzles SET rating = ?, rd = ?, vol = ?, plays = plays + 1 WHERE id = ?",
+                          (glicko.rating, glicko.rd, glicko.vol, puzzle_id))
+
+
+class _Transaction:
+    def __init__(self, conn: sqlite3.Connection):
+        self.conn = conn
+
+    def __enter__(self):
+        self.conn.execute("BEGIN")
+        return self.conn
+
+    def __exit__(self, exc_type, exc, tb):
+        self.conn.execute("ROLLBACK" if exc_type else "COMMIT")
+        return False
+
+
+def _split_sql(script: str) -> list[str]:
+    return [stmt.strip() for stmt in script.split(";") if stmt.strip()]

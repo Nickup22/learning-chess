@@ -1,0 +1,1381 @@
+"""The ChessLab server: HTTP API + WebSocket protocol wired to games, lobby, bots, chat and analysis."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import re
+import time
+from collections import defaultdict, deque
+from dataclasses import dataclass, field
+from urllib.parse import urlsplit
+
+from .. import PROTOCOL_VERSION, __version__
+from ..core.board import BLACK, STARTING_FEN, WHITE, Board, IllegalMoveError, InvalidFenError
+from ..core.pgn import read_games
+from ..net.http import HttpError, HttpServer, Request, Response, Router, StaticFiles
+from ..net.websocket import WebSocket
+from ..rating import PERFS, PROVISIONAL_RD, Glicko, glicko2_update, rate_game
+from ..uci import EngineError, UciEngine, find_stockfish
+from . import auth
+from .analysis import AnalysisService, EngineConfig, eval_json, mistake_positions
+from .bots import BotManager, builtin_specs
+from .db import Database
+from .game import GameError, LiveGame, Player, TimeControl, color_name, row_to_json, row_to_pgn
+from .hub import Conn, Hub
+from .lobby import Challenge, Seek, SeekPool, assign_colors
+from .puzzles import check_solution, pick, puzzle_json
+
+log = logging.getLogger("chesslab.server")
+
+WEB_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web")
+SESSION_COOKIE = "chesslab_session"
+SESSION_TTL = 30 * 24 * 3600
+OUTCOME_STATUS = {"checkmate": "mate", "stalemate": "stalemate", "insufficient": "insufficient",
+                  "fifty": "fifty", "repetition": "repetition"}
+CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+
+
+@dataclass
+class ServerConfig:
+    host: str = "127.0.0.1"
+    port: int = 8080
+    db_path: str = "data/chesslab.sqlite3"
+    stockfish: str | None = "auto"            # path, "auto" (search PATH) or None
+    extra_bots: dict = field(default_factory=dict)  # name -> UCI command
+    builtin_bots: bool = True
+    analysis_depth: int = 14
+    secure_cookies: bool = False
+    public_url: str = ""
+    allow_registration: bool = True
+
+
+def _clean_text(text, limit: int) -> str:
+    if not isinstance(text, str):
+        return ""
+    return CONTROL_CHARS.sub("", text).strip()[:limit]
+
+
+def _int(value, default: int, lo: int, hi: int) -> int:
+    try:
+        return max(lo, min(hi, int(value)))
+    except (TypeError, ValueError):
+        return default
+
+
+def position_info(fen: str | None, moves) -> dict:
+    """Validate a line of moves and describe the resulting position (for analysis boards)."""
+    if moves is None:
+        moves = []
+    if not isinstance(moves, list) or len(moves) > 1000 or not all(isinstance(m, str) for m in moves):
+        raise GameError("bad_request", "moves must be a list of strings")
+    try:
+        board = Board(fen or STARTING_FEN)
+    except InvalidFenError as exc:
+        raise GameError("bad_fen", str(exc)) from None
+    initial = board.fen()
+    sans, ucis, fens = [], [], [initial]
+    for text in moves:
+        try:
+            move = board.parse_move(text)
+        except IllegalMoveError as exc:
+            raise GameError("illegal_move", str(exc)) from None
+        sans.append(board.san(move))
+        ucis.append(move.uci())
+        board.push(move)
+        fens.append(board.fen())
+    outcome = board.outcome(claim_draw=True)
+    return {"initialFen": initial, "fen": board.fen(), "moves": ucis, "san": sans, "fens": fens,
+            "legal": [m.uci() for m in board.legal_moves()], "turn": color_name(board.turn),
+            "check": board.is_check(),
+            "outcome": {"result": outcome.result, "termination": outcome.termination} if outcome else None}
+
+
+class ChessServer:
+    def __init__(self, config: ServerConfig):
+        self.config = config
+        self.db = Database(config.db_path)
+        self.hub = Hub()
+        self.games: dict[str, LiveGame] = {}
+        self.timers: dict[str, asyncio.TimerHandle] = {}
+        self.seeks = SeekPool()
+        self.challenges: dict[str, Challenge] = {}
+        self._background: set[asyncio.Task] = set()
+        self._lobby_dirty = True
+        self._login_attempts: dict[str, deque] = defaultdict(deque)
+        self._chat_times: dict[int, deque] = defaultdict(deque)
+        self._eval_semaphore = asyncio.Semaphore(4)
+
+        stockfish = config.stockfish
+        if stockfish == "auto":
+            stockfish = find_stockfish()
+        self.stockfish = stockfish
+        specs = builtin_specs(stockfish, config.extra_bots, include_builtin=config.builtin_bots)
+        self.bots = BotManager(specs)
+        if stockfish:
+            self.engine_config = EngineConfig([stockfish], {"Threads": 1, "Hash": 64},
+                                              depth=config.analysis_depth, name="Stockfish")
+        else:
+            self.engine_config = EngineConfig("builtin", {"Level": 5}, depth=5, movetime=400, name="ChessLab")
+        self.analysis = AnalysisService(self.engine_config)
+
+        self.router = Router()
+        self._register_routes()
+        self.static = StaticFiles(WEB_DIR)
+        self.http = HttpServer(self.router, self.ws_handler, ws_path="/ws")
+        self._handlers = {
+            "hello": self.ws_hello, "ping": self.ws_ping,
+            "subscribe": self.ws_subscribe, "unsubscribe": self.ws_unsubscribe,
+            "seek": self.ws_seek, "cancelSeek": self.ws_cancel_seek, "acceptSeek": self.ws_accept_seek,
+            "challenge": self.ws_challenge, "acceptChallenge": self.ws_accept_challenge,
+            "declineChallenge": self.ws_decline_challenge, "cancelChallenge": self.ws_cancel_challenge,
+            "move": self.ws_move, "resign": self.ws_resign, "abort": self.ws_abort, "draw": self.ws_draw,
+            "rematch": self.ws_rematch, "watch": self.ws_watch, "unwatch": self.ws_unwatch,
+            "chat": self.ws_chat, "chatHistory": self.ws_chat_history,
+            "position": self.ws_position, "analyse": self.ws_analyse, "analyseStop": self.ws_analyse_stop,
+        }
+
+    # ------------------------------------------------------------------ lifecycle
+
+    async def start(self) -> None:
+        self._ensure_bot_accounts()
+        await self.http.start(self.config.host, self.config.port)
+        self._restore_games()
+        self._spawn(self._matchmaking_loop())
+        self._spawn(self._housekeeping_loop())
+        log.info("ChessLab %s listening on http://%s:%s (analysis engine: %s)", __version__,
+                 self.config.host, self.http.port, self.engine_config.name)
+
+    @property
+    def port(self) -> int:
+        return self.http.port
+
+    async def stop(self) -> None:
+        for task in list(self._background):
+            task.cancel()
+        await asyncio.gather(*self._background, return_exceptions=True)
+        for handle in self.timers.values():
+            handle.cancel()
+        for conn in list(self.hub.conns):
+            await self._stop_conn_analysis(conn)
+        await self.http.close()
+        await self.bots.close()
+        await self.analysis.close()
+        self.db.close()
+
+    def _spawn(self, coro) -> asyncio.Task:
+        task = asyncio.create_task(coro)
+        self._background.add(task)
+        task.add_done_callback(self._task_done)
+        return task
+
+    def _task_done(self, task: asyncio.Task) -> None:
+        self._background.discard(task)
+        if not task.cancelled() and task.exception() is not None:
+            log.error("background task failed", exc_info=task.exception())
+
+    def _ensure_bot_accounts(self) -> None:
+        active = set()
+        for key, spec in list(self.bots.specs.items()):
+            row = self.db.get_user_by_name(spec.username)
+            if row is None:
+                self.db.create_user(spec.username, None, is_bot=True, builtin=True, bio=spec.description,
+                                    title="BOT")
+            elif not row["builtin"]:
+                log.warning("cannot create bot %s: a regular account has that name", spec.username)
+                del self.bots.specs[key]
+                continue
+            else:
+                self.db.update_user(row["id"], bio=spec.description, disabled=0)
+            active.add(spec.username.lower())
+        for row in self.db.list_bots():
+            if row["builtin"] and row["username"].lower() not in active:
+                self.db.update_user(row["id"], disabled=1)
+
+    def _restore_games(self) -> None:
+        for row in self.db.started_games():
+            try:
+                players = []
+                for color in ("white", "black"):
+                    urow = self.db.get_user(row[f"{color}_id"]) if row[f"{color}_id"] else None
+                    players.append(Player(row[f"{color}_id"], row[f"{color}_name"], row[f"{color}_rating"],
+                                          bot=bool(urow and urow["is_bot"]), title=urow["title"] if urow else None))
+                game = LiveGame.from_row(row, players[0], players[1])
+            except (ValueError, GameError, TypeError) as exc:
+                log.warning("cannot restore game %s: %s", row["id"], exc)
+                self.db.update_game(row["id"], status="aborted", ended_at=time.time())
+                continue
+            self.games[game.id] = game
+            for color in (WHITE, BLACK):
+                self.bots.attach(game, color)
+            self._schedule(game)
+            self._kick_bot(game)
+        if self.games:
+            log.info("restored %d live games", len(self.games))
+
+    # ------------------------------------------------------------------ users
+
+    def user_json(self, row, ratings: bool = False) -> dict:
+        data = {"id": row["id"], "name": row["username"], "bot": bool(row["is_bot"]),
+                "builtin": bool(row["builtin"]), "title": row["title"], "bio": row["bio"],
+                "online": self.hub.is_online(row["id"]) or bool(row["builtin"]),
+                "createdAt": int(row["created_at"] * 1000)}
+        if ratings:
+            data["ratings"] = {
+                perf: {"rating": round(r["rating"]), "rd": round(r["rd"]), "provisional": r["rd"] > PROVISIONAL_RD,
+                       "games": r["games"], "wins": r["wins"], "losses": r["losses"], "draws": r["draws"]}
+                for perf, r in self.db.get_ratings(row["id"]).items()}
+        return data
+
+    def _player(self, row, perf: str) -> Player:
+        r = self.db.get_rating(row["id"], perf)
+        return Player(row["id"], row["username"], round(r["rating"]), r["rd"] > PROVISIONAL_RD,
+                      bool(row["is_bot"]), row["title"])
+
+    def _user_from_token(self, token: str | None):
+        if not token:
+            return None
+        row = self.db.user_for_token(auth.token_hash(token))
+        if row is not None:
+            self.db.touch_token(row["token_id"])
+        return row
+
+    def request_user(self, req: Request):
+        authz = req.header("authorization")
+        if authz.lower().startswith("bearer "):
+            return self._user_from_token(authz[7:].strip()), "token"
+        token = req.cookies.get(SESSION_COOKIE)
+        if token:
+            return self._user_from_token(token), "cookie"
+        return None, None
+
+    def _same_origin(self, req: Request) -> bool:
+        origin = req.header("origin")
+        if not origin:
+            return True
+        return urlsplit(origin).netloc == req.header("host")
+
+    def _require_user(self, req: Request, allow_cookie_unsafe: bool = False):
+        user, via = self.request_user(req)
+        if user is None:
+            raise HttpError(401, "требуется вход", "unauthorized")
+        if via == "cookie" and req.method not in ("GET", "HEAD") and not self._same_origin(req):
+            raise HttpError(403, "cross-origin request", "forbidden")
+        return user
+
+    # ------------------------------------------------------------------ HTTP routes
+
+    def _register_routes(self) -> None:
+        r = self.router
+        r.add("GET", "/", self.http_index)
+        r.add("GET", "/static/{path:path}", self.http_static)
+        r.add("GET", "/game/{id}", lambda req: self._redirect(f"/#/game/{req.params['id']}"))
+        r.add("GET", "/@/{name}", lambda req: self._redirect(f"/#/@/{req.params['name']}"))
+        r.add("GET", "/api/health", self.http_health)
+        r.add("GET", "/api/stats", self.http_stats)
+        r.add("POST", "/api/register", self.http_register)
+        r.add("POST", "/api/login", self.http_login)
+        r.add("POST", "/api/logout", self.http_logout)
+        r.add("GET", "/api/me", self.http_me)
+        r.add("GET", "/api/users", self.http_user_search)
+        r.add("GET", "/api/users/{name}", self.http_user)
+        r.add("GET", "/api/users/{name}/games", self.http_user_games)
+        r.add("GET", "/api/users/{name}/games.pgn", self.http_user_games_pgn)
+        r.add("GET", "/api/games/{id}", self.http_game)
+        r.add("GET", "/api/games/{id}/pgn", self.http_game_pgn)
+        r.add("GET", "/api/games/{id}/analysis", self.http_get_analysis)
+        r.add("POST", "/api/games/{id}/analysis", self.http_start_analysis)
+        r.add("POST", "/api/import", self.http_import)
+        r.add("POST", "/api/pgn/parse", self.http_parse_pgn)
+        r.add("GET", "/api/messages", self.http_messages)
+        r.add("POST", "/api/position", self.http_position)
+        r.add("GET", "/api/bots", self.http_bots)
+        r.add("GET", "/api/leaderboard/{perf}", self.http_leaderboard)
+        r.add("GET", "/api/live", self.http_live)
+        r.add("GET", "/api/lobby", self.http_lobby)
+        r.add("GET", "/api/tokens", self.http_tokens)
+        r.add("POST", "/api/tokens", self.http_create_token)
+        r.add("DELETE", "/api/tokens/{id}", self.http_delete_token)
+        r.add("POST", "/api/account/bot", self.http_upgrade_bot)
+        r.add("POST", "/api/account/profile", self.http_update_profile)
+        r.add("GET", "/api/puzzles/next", self.http_next_puzzle)
+        r.add("GET", "/api/puzzles/{id}", self.http_puzzle)
+        r.add("POST", "/api/puzzles/{id}/check", self.http_check_puzzle)
+        r.add("GET", "/api/training/mistakes", self.http_mistakes)
+
+    @staticmethod
+    async def _redirect(location: str) -> Response:
+        return Response.redirect(location)
+
+    async def http_index(self, req: Request) -> Response:
+        return self.static.response("index.html", req)
+
+    async def http_static(self, req: Request) -> Response:
+        return self.static.response(req.params["path"], req)
+
+    async def http_health(self, req: Request) -> Response:
+        return Response.json({"ok": True, "version": __version__, "protocol": PROTOCOL_VERSION})
+
+    async def http_stats(self, req: Request) -> Response:
+        return Response.json({"online": self.hub.online_count(), "games": len(self.games),
+                              "seeks": len(self.seeks.seeks), "engine": self.engine_config.name,
+                              "puzzles": self.db.count_puzzles(), "version": __version__})
+
+    def _rate_limit_login(self, ip: str) -> None:
+        now = time.time()
+        attempts = self._login_attempts[ip]
+        while attempts and now - attempts[0] > 60:
+            attempts.popleft()
+        if len(attempts) >= 10:
+            raise HttpError(429, "слишком много попыток, подождите минуту", "rate_limited")
+        attempts.append(now)
+
+    def _session_response(self, user, status: int = 200) -> Response:
+        token = auth.new_token()
+        self.db.add_token(auth.token_hash(token), user["id"], "session", expires_at=time.time() + SESSION_TTL)
+        resp = Response.json({"user": self.user_json(user, ratings=True), "token": token}, status)
+        resp.set_cookie(SESSION_COOKIE, token, max_age=SESSION_TTL, secure=self.config.secure_cookies)
+        return resp
+
+    async def http_register(self, req: Request) -> Response:
+        if not self.config.allow_registration:
+            raise HttpError(403, "регистрация закрыта", "registration_closed")
+        if not self._same_origin(req):
+            raise HttpError(403, "cross-origin request", "forbidden")
+        self._rate_limit_login(req.remote)
+        body = req.json()
+        username, password = body.get("username"), body.get("password")
+        error = auth.validate_username(username) or auth.validate_password(password)
+        if error:
+            raise HttpError(400, error, "invalid")
+        if self.db.get_user_by_name(username) is not None or self.bots.spec_for(username):
+            raise HttpError(409, "это имя уже занято", "name_taken")
+        password_hash = await asyncio.to_thread(auth.hash_password, password)
+        try:
+            user_id = self.db.create_user(username, password_hash)
+        except Exception:  # noqa: BLE001 - unique race
+            raise HttpError(409, "это имя уже занято", "name_taken") from None
+        return self._session_response(self.db.get_user(user_id), 201)
+
+    async def http_login(self, req: Request) -> Response:
+        if not self._same_origin(req):
+            raise HttpError(403, "cross-origin request", "forbidden")
+        self._rate_limit_login(req.remote)
+        body = req.json()
+        user = self.db.get_user_by_name(str(body.get("username", "")))
+        ok = user is not None and not user["disabled"] and await asyncio.to_thread(
+            auth.verify_password, str(body.get("password", "")), user["password_hash"])
+        if not ok:
+            raise HttpError(401, "неверное имя или пароль", "bad_credentials")
+        return self._session_response(user)
+
+    async def http_logout(self, req: Request) -> Response:
+        token = req.cookies.get(SESSION_COOKIE)
+        if token:
+            self.db.delete_token_hash(auth.token_hash(token))
+        resp = Response.json({"ok": True})
+        resp.set_cookie(SESSION_COOKIE, "", max_age=0, secure=self.config.secure_cookies)
+        return resp
+
+    async def http_me(self, req: Request) -> Response:
+        user, _ = self.request_user(req)
+        return Response.json({"user": self.user_json(user, ratings=True) if user else None})
+
+    def _get_user_or_404(self, name: str):
+        row = self.db.get_user_by_name(name)
+        if row is None:
+            raise HttpError(404, "пользователь не найден", "not_found")
+        return row
+
+    async def http_user_search(self, req: Request) -> Response:
+        q = req.query.get("q", "")
+        rows = self.db.search_users(q, 10) if q else []
+        return Response.json([self.user_json(r) for r in rows])
+
+    async def http_user(self, req: Request) -> Response:
+        row = self._get_user_or_404(req.params["name"])
+        data = self.user_json(row, ratings=True)
+        data["playing"] = [g.id for g in self.games.values() if g.color_of(row["id"]) is not None]
+        data["gameCount"] = self.db.count_user_games(row["id"])
+        return Response.json(data)
+
+    def _game_summary(self, row) -> dict:
+        return {"id": row["id"], "source": row["source"], "white": row["white_name"], "black": row["black_name"],
+                "whiteRating": row["white_rating"], "blackRating": row["black_rating"],
+                "whiteDiff": row["white_diff"], "blackDiff": row["black_diff"], "rated": bool(row["rated"]),
+                "perf": row["perf"],
+                "tc": TimeControl(row["tc_base"], row["tc_inc"]).name if row["tc_base"] is not None else None,
+                "status": row["status"], "result": row["result"],
+                "plies": len((row["moves"] or "").split()), "createdAt": int(row["created_at"] * 1000)}
+
+    async def http_user_games(self, req: Request) -> Response:
+        row = self._get_user_or_404(req.params["name"])
+        limit = _int(req.query.get("limit"), 20, 1, 100)
+        offset = _int(req.query.get("offset"), 0, 0, 1_000_000)
+        rows = self.db.user_games(row["id"], limit, offset)
+        return Response.json([self._game_summary(g) for g in rows])
+
+    def _site(self, req: Request) -> str:
+        if self.config.public_url:
+            return self.config.public_url.rstrip("/")
+        return f"http://{req.header('host') or 'localhost'}"
+
+    async def http_user_games_pgn(self, req: Request) -> Response:
+        row = self._get_user_or_404(req.params["name"])
+        rows = self.db.user_games(row["id"], _int(req.query.get("max"), 1000, 1, 10000), 0)
+        site = self._site(req)
+        text = "\n".join(row_to_pgn(g, site, self.db.get_analysis(g["id"])) for g in rows
+                         if g["status"] != "aborted")
+        return Response(text, 200, "application/x-chess-pgn; charset=utf-8",
+                        [("Content-Disposition", f'attachment; filename="{row["username"]}.pgn"')])
+
+    def _game_json(self, game_id: str) -> dict:
+        live = self.games.get(game_id)
+        if live is not None:
+            return live.to_json()
+        row = self.db.get_game(game_id)
+        if row is None:
+            raise HttpError(404, "партия не найдена", "not_found")
+        return row_to_json(row, self.db.get_analysis(game_id))
+
+    async def http_game(self, req: Request) -> Response:
+        return Response.json(self._game_json(req.params["id"]))
+
+    async def http_game_pgn(self, req: Request) -> Response:
+        game_id = req.params["id"]
+        if game_id in self.games:
+            self._persist(self.games[game_id])
+        row = self.db.get_game(game_id)
+        if row is None:
+            raise HttpError(404, "партия не найдена", "not_found")
+        text = row_to_pgn(row, self._site(req), self.db.get_analysis(game_id))
+        return Response(text, 200, "application/x-chess-pgn; charset=utf-8",
+                        [("Content-Disposition", f'attachment; filename="chesslab_{game_id}.pgn"')])
+
+    async def http_get_analysis(self, req: Request) -> Response:
+        game_id = req.params["id"]
+        data = self.db.get_analysis(game_id)
+        if data is not None:
+            return Response.json({"status": "done", "analysis": data})
+        if self.analysis.is_running(game_id):
+            done, total = self.analysis.progress.get(game_id, (0, 0))
+            return Response.json({"status": "running", "done": done, "total": total})
+        return Response.json({"status": "none"})
+
+    async def http_start_analysis(self, req: Request) -> Response:
+        self._require_user(req)
+        game_id = req.params["id"]
+        if game_id in self.games:
+            raise HttpError(409, "партия ещё идёт", "game_in_progress")
+        row = self.db.get_game(game_id)
+        if row is None:
+            raise HttpError(404, "партия не найдена", "not_found")
+        if self.db.get_analysis(game_id) is not None:
+            return Response.json({"status": "done"})
+        moves = (row["moves"] or "").split()
+        if not moves:
+            raise HttpError(400, "в партии нет ходов", "empty_game")
+        self.analysis.start(game_id, row["initial_fen"], moves, self._analysis_progress, self._analysis_done)
+        return Response.json({"status": "running"})
+
+    async def _analysis_progress(self, game_id: str, done: int, total: int) -> None:
+        await self.hub.to_room(f"game:{game_id}", {"t": "analysisProgress", "game": game_id,
+                                                   "done": done, "total": total})
+
+    async def _analysis_done(self, game_id: str, data: dict | None, error: str | None) -> None:
+        if data is None:
+            await self.hub.to_room(f"game:{game_id}", {"t": "analysisError", "game": game_id, "error": error})
+            return
+        self.db.save_analysis(game_id, self.engine_config.name, self.engine_config.depth, data)
+        row = self.db.get_game(game_id)
+        if row is not None and row["source"] == "live":
+            moves = (row["moves"] or "").split()
+            for spot in mistake_positions(row["initial_fen"], moves, data):
+                owner = row["white_id"] if spot["color"] == WHITE else row["black_id"]
+                owner_row = self.db.get_user(owner) if owner else None
+                if owner_row is None or owner_row["is_bot"]:
+                    continue
+                self.db.add_puzzle(spot["fen"], spot["best"], 1500.0, "mistake", themes=spot["judgment"],
+                                   setup=False, ext_id=f"mistake:{game_id}:{spot['ply']}", game_id=game_id,
+                                   owner_id=owner)
+        await self.hub.to_room(f"game:{game_id}", {"t": "analysis", "game": game_id,
+                                                   "analysis": self.db.get_analysis(game_id)})
+
+    async def http_import(self, req: Request) -> Response:
+        user = self._require_user(req)
+        body = req.json()
+        text = body.get("pgn")
+        if not isinstance(text, str) or not text.strip():
+            raise HttpError(400, "пустой PGN", "invalid")
+        ids, errors = [], []
+        for item in read_games(text):
+            if len(ids) >= 200:
+                errors.append("импортировано максимум 200 партий за раз")
+                break
+            if not hasattr(item, "moves"):
+                errors.append(str(item))
+                continue
+            headers = item.headers
+            game_id = self._new_game_id()
+            result = headers.get("Result", "*")
+            if result not in ("1-0", "0-1", "1/2-1/2", "*"):
+                result = "*"
+            created = time.time()
+            self.db.insert_game({
+                "id": game_id, "source": "import", "white_id": None, "black_id": None,
+                "white_name": headers.get("White", "?")[:60], "black_name": headers.get("Black", "?")[:60],
+                "white_rating": _int(headers.get("WhiteElo"), 0, 0, 4000) or None,
+                "black_rating": _int(headers.get("BlackElo"), 0, 0, 4000) or None,
+                "rated": 0, "perf": None, "tc_base": None, "tc_inc": None,
+                "initial_fen": item.initial_fen if item.initial_fen == STARTING_FEN else Board(item.initial_fen).fen(),
+                "moves": " ".join(m.uci() for m in item.moves), "clock_log": "",
+                "status": "imported", "result": result,
+                "headers": json.dumps({k: v for k, v in headers.items()}, ensure_ascii=False),
+                "owner_id": user["id"], "created_at": created, "ended_at": created,
+            })
+            ids.append(game_id)
+        return Response.json({"games": ids, "errors": errors[:20]})
+
+    async def http_parse_pgn(self, req: Request) -> Response:
+        """Parse the first game of a PGN without storing it (for the analysis board)."""
+        text = req.json().get("pgn")
+        if not isinstance(text, str) or not text.strip():
+            raise HttpError(400, "пустой PGN", "invalid")
+        for item in read_games(text):
+            if not hasattr(item, "moves"):
+                raise HttpError(400, str(item), "invalid_pgn")
+            info = position_info(item.initial_fen, [m.uci() for m in item.moves])
+            info["headers"] = item.headers
+            return Response.json(info)
+        raise HttpError(400, "партия не найдена", "invalid_pgn")
+
+    async def http_messages(self, req: Request) -> Response:
+        user = self._require_user(req)
+        partners = []
+        for row in self.db.dm_partners(user["id"]):
+            _, a, b = row["room"].split(":")
+            other_id = int(b) if int(a) == user["id"] else int(a)
+            other = self.db.get_user(other_id)
+            if other is not None:
+                partners.append({"name": other["username"], "online": self.hub.is_online(other_id),
+                                 "ts": int(row["ts"] * 1000)})
+        return Response.json(partners)
+
+    async def http_position(self, req: Request) -> Response:
+        body = req.json()
+        try:
+            return Response.json(position_info(body.get("fen"), body.get("moves")))
+        except GameError as exc:
+            raise HttpError(400, exc.message, exc.code) from None
+
+    async def http_bots(self, req: Request) -> Response:
+        result = []
+        for row in self.db.list_bots():
+            data = self.user_json(row, ratings=True)
+            spec = self.bots.spec_for(row["username"])
+            if spec is not None:
+                data["ratingHint"] = spec.rating_hint
+            result.append(data)
+        return Response.json(result)
+
+    async def http_leaderboard(self, req: Request) -> Response:
+        perf = req.params["perf"]
+        if perf not in PERFS:
+            raise HttpError(404, "нет такой категории", "not_found")
+        rows = self.db.leaderboard(perf, _int(req.query.get("limit"), 50, 1, 200))
+        return Response.json([{"name": r["username"], "bot": bool(r["is_bot"]), "title": r["title"],
+                               "rating": round(r["rating"]), "rd": round(r["rd"]),
+                               "provisional": r["rd"] > PROVISIONAL_RD, "games": r["games"]} for r in rows])
+
+    def _live_list(self) -> list[dict]:
+        now = time.monotonic()
+        return [{"id": g.id, "white": g.white.to_json(), "black": g.black.to_json(), "rated": g.rated,
+                 "tc": g.tc.to_json() if g.tc else None, "perf": g.perf, "ply": g.ply, "fen": g.board.fen(),
+                 "lastMove": g.moves[-1] if g.moves else None, "clock": g.clock_json(now)}
+                for g in sorted(self.games.values(), key=lambda g: -g.created_at)[:60]]
+
+    async def http_live(self, req: Request) -> Response:
+        return Response.json(self._live_list())
+
+    async def http_lobby(self, req: Request) -> Response:
+        return Response.json(self._lobby_snapshot())
+
+    async def http_tokens(self, req: Request) -> Response:
+        user = self._require_user(req)
+        return Response.json([{"id": t["id"], "name": t["name"], "createdAt": int(t["created_at"] * 1000),
+                               "lastUsed": int(t["last_used"] * 1000) if t["last_used"] else None}
+                              for t in self.db.list_tokens(user["id"])])
+
+    async def http_create_token(self, req: Request) -> Response:
+        user = self._require_user(req)
+        name = _clean_text(req.json().get("name", ""), 60) or "token"
+        token = auth.new_token()
+        token_id = self.db.add_token(auth.token_hash(token), user["id"], "api", name)
+        return Response.json({"id": token_id, "name": name, "token": token}, 201)
+
+    async def http_delete_token(self, req: Request) -> Response:
+        user = self._require_user(req)
+        if not self.db.delete_token(user["id"], _int(req.params["id"], -1, -1, 1 << 62)):
+            raise HttpError(404, "токен не найден", "not_found")
+        return Response.json({"ok": True})
+
+    async def http_upgrade_bot(self, req: Request) -> Response:
+        user = self._require_user(req)
+        if user["is_bot"]:
+            return Response.json({"ok": True})
+        if self.db.count_user_games(user["id"]) > 0:
+            raise HttpError(400, "в бота можно превратить только аккаунт без сыгранных партий", "has_games")
+        self.db.update_user(user["id"], is_bot=1, title="BOT")
+        return Response.json({"ok": True})
+
+    async def http_update_profile(self, req: Request) -> Response:
+        user = self._require_user(req)
+        body = req.json()
+        self.db.update_user(user["id"], bio=_clean_text(body.get("bio", ""), 400))
+        return Response.json({"user": self.user_json(self.db.get_user(user["id"]), ratings=True)})
+
+    # -- puzzles
+
+    async def http_next_puzzle(self, req: Request) -> Response:
+        user, _ = self.request_user(req)
+        if req.query.get("mode") == "mistakes":
+            if user is None:
+                raise HttpError(401, "требуется вход", "unauthorized")
+            rows = self.db.mistake_puzzles(user["id"])
+            return Response.json({"puzzle": puzzle_json(rows[0]) if rows else None, "left": len(rows)})
+        rating = self.db.get_rating(user["id"], "puzzle")["rating"] if user else 1500.0
+        row = None
+        for width in (150, 300, 600, 1200, 4000):
+            row = pick(self.db.puzzle_candidates(user["id"] if user else None, rating - width, rating + width))
+            if row is not None:
+                break
+        return Response.json({"puzzle": puzzle_json(row) if row else None,
+                              "rating": round(rating), "total": self.db.count_puzzles()})
+
+    async def http_puzzle(self, req: Request) -> Response:
+        row = self.db.get_puzzle(_int(req.params["id"], -1, -1, 1 << 62))
+        if row is None:
+            raise HttpError(404, "задача не найдена", "not_found")
+        return Response.json({"puzzle": puzzle_json(row)})
+
+    async def http_check_puzzle(self, req: Request) -> Response:
+        user, via = self.request_user(req)
+        row = self.db.get_puzzle(_int(req.params["id"], -1, -1, 1 << 62))
+        if row is None:
+            raise HttpError(404, "задача не найдена", "not_found")
+        played = req.json().get("moves")
+        if not isinstance(played, list) or not all(isinstance(m, str) for m in played) or len(played) > 50:
+            raise HttpError(400, "moves must be a list", "invalid")
+        result = check_solution(row, played)
+        if result["status"] in ("win", "fail"):
+            result["solution"] = row["moves"].split()[1 if row["setup"] else 0:]
+            if user is not None and (via != "cookie" or self._same_origin(req)):
+                first = self.db.get_attempt(user["id"], row["id"]) is None
+                win = result["status"] == "win"
+                self.db.record_attempt(user["id"], row["id"], win)
+                if first and row["source"] != "mistake":
+                    r = self.db.get_rating(user["id"], "puzzle")
+                    me = Glicko(r["rating"], r["rd"], r["vol"])
+                    pz = Glicko(row["rating"], row["rd"], row["vol"])
+                    new_me = glicko2_update(me, [(pz, 1.0 if win else 0.0)])
+                    new_pz = glicko2_update(pz, [(me, 0.0 if win else 1.0)])
+                    self.db.save_rating(user["id"], "puzzle", new_me, 1.0 if win else 0.0)
+                    self.db.update_puzzle_rating(row["id"], new_pz)
+                    result["rating"] = round(new_me.rating)
+                    result["ratingDiff"] = round(new_me.rating) - round(me.rating)
+        return Response.json(result)
+
+    async def http_mistakes(self, req: Request) -> Response:
+        user = self._require_user(req)
+        rows = self.db.mistake_puzzles(user["id"], unsolved_only=False, limit=200)
+        return Response.json([puzzle_json(r) for r in rows])
+
+    # ------------------------------------------------------------------ WebSocket
+
+    async def ws_handler(self, req: Request, ws: WebSocket) -> None:
+        user, via = self.request_user(req)
+        if via == "cookie" and not self._same_origin(req):
+            user = None  # cross-site WebSocket hijacking protection
+        conn = Conn(ws, req.remote, user)
+        self.hub.add(conn)
+        await self._welcome(conn)
+        pinger = asyncio.create_task(self._pinger(ws))
+        try:
+            while True:
+                raw = await ws.recv()
+                if raw is None:
+                    break
+                await self._dispatch(conn, raw)
+        finally:
+            pinger.cancel()
+            await self._stop_conn_analysis(conn)
+            uid = conn.user_id
+            self.hub.remove(conn)
+            if uid is not None and not self.hub.is_online(uid):
+                if self.seeks.remove_user(uid):
+                    self._lobby_dirty = True
+                self._lobby_dirty = True
+
+    async def _pinger(self, ws: WebSocket) -> None:
+        try:
+            while not ws.closed:
+                await asyncio.sleep(25)
+                await ws.ping()
+        except (OSError, ConnectionError, asyncio.CancelledError):
+            pass
+        except Exception:  # noqa: BLE001
+            pass
+
+    async def _welcome(self, conn: Conn) -> None:
+        user = conn.user
+        await conn.send({"t": "welcome", "protocol": PROTOCOL_VERSION, "server": f"chesslab/{__version__}",
+                         "user": self.user_json(user, ratings=True) if user else None,
+                         "engine": self.engine_config.name})
+        if user is None:
+            return
+        self._lobby_dirty = True
+        uid = user["id"]
+        incoming = [c.to_json() for c in self.challenges.values() if c.dest_id == uid]
+        outgoing = [c.to_json() for c in self.challenges.values() if c.challenger_id == uid]
+        await conn.send({"t": "challenges", "in": incoming, "out": outgoing})
+        ongoing = []
+        for game in self.games.values():
+            if game.color_of(uid) is not None:
+                self.hub.join(conn, f"game:{game.id}")
+                ongoing.append(game.to_json())
+        await conn.send({"t": "ongoing", "games": ongoing})
+
+    async def _dispatch(self, conn: Conn, raw) -> None:
+        ref = None
+        try:
+            # Flood guard first, then a stricter budget for everything except moves: moves are
+            # naturally paced by turn order and fast bots playing several games need many of them.
+            if not conn.allow_message("all", limit=1000):
+                raise GameError("rate_limited", "слишком много сообщений")
+            try:
+                msg = json.loads(raw)
+            except ValueError:
+                raise GameError("bad_json", "invalid JSON") from None
+            if not isinstance(msg, dict):
+                raise GameError("bad_request", "message must be a JSON object")
+            ref = msg.get("id")
+            if msg.get("t") != "move" and not conn.allow_message("msg", limit=60):
+                raise GameError("rate_limited", "слишком много сообщений")
+            handler = self._handlers.get(msg.get("t"))
+            if handler is None:
+                raise GameError("unknown_type", f"unknown message type {msg.get('t')!r}")
+            reply = await handler(conn, msg)
+            if reply is not None:
+                if ref is not None:
+                    reply["re"] = ref
+                await conn.send(reply)
+        except GameError as exc:
+            error = {"t": "error", "code": exc.code, "message": exc.message}
+            if ref is not None:
+                error["re"] = ref
+            await conn.send(error)
+        except Exception:  # noqa: BLE001
+            log.exception("error handling ws message")
+            await conn.send({"t": "error", "code": "internal", "message": "internal error", "re": ref})
+
+    @staticmethod
+    def _need_user(conn: Conn):
+        if conn.user is None:
+            raise GameError("unauthorized", "требуется вход")
+        return conn.user
+
+    async def ws_hello(self, conn: Conn, msg: dict):
+        token = msg.get("token")
+        if token:
+            user = self._user_from_token(str(token))
+            if user is None:
+                raise GameError("bad_token", "неверный токен")
+            self.hub.set_user(conn, user)
+        await self._welcome(conn)
+        return None
+
+    async def ws_ping(self, conn: Conn, msg: dict):
+        return {"t": "pong"}
+
+    def _lobby_snapshot(self) -> dict:
+        return {"t": "lobby", "seeks": self.seeks.to_json(), "online": self.hub.online_count(),
+                "games": len(self.games), "live": self._live_list()[:12]}
+
+    async def ws_subscribe(self, conn: Conn, msg: dict):
+        room = msg.get("room")
+        if room != "lobby":
+            raise GameError("bad_room", "можно подписаться только на lobby")
+        self.hub.join(conn, "lobby")
+        return self._lobby_snapshot()
+
+    async def ws_unsubscribe(self, conn: Conn, msg: dict):
+        self.hub.leave(conn, str(msg.get("room")))
+        return None
+
+    # -- seeks
+
+    async def ws_seek(self, conn: Conn, msg: dict):
+        user = self._need_user(conn)
+        if user["is_bot"]:
+            raise GameError("bot_forbidden", "боты не могут искать соперника в общем пуле, используйте вызовы")
+        tc = TimeControl.parse(msg.get("tc"))
+        rated = bool(msg.get("rated")) and tc is not None
+        color = msg.get("color", "random")
+        if color not in ("random", "white", "black") or (rated and color != "random"):
+            color = "random"
+        perf = tc.perf if tc else "correspondence"
+        r = self.db.get_rating(user["id"], perf)
+        rating_range = None
+        rr = msg.get("ratingRange")
+        if isinstance(rr, list) and len(rr) == 2:
+            rating_range = (_int(rr[0], 0, 0, 4000), _int(rr[1], 4000, 0, 4000))
+        seek = self.seeks.add(Seek(user["id"], user["username"], round(r["rating"]), r["rd"] > PROVISIONAL_RD,
+                                   tc, rated, color, rating_range))
+        self._lobby_dirty = True
+        await self._pair_seeks()
+        return {"t": "seekAdded", "seek": seek.to_json()}
+
+    async def ws_cancel_seek(self, conn: Conn, msg: dict):
+        user = self._need_user(conn)
+        seek_id = msg.get("seek")
+        if seek_id:
+            seek = self.seeks.get(seek_id)
+            if seek is not None and seek.user_id == user["id"]:
+                self.seeks.remove(seek_id)
+        else:
+            self.seeks.remove_user(user["id"])
+        self._lobby_dirty = True
+        return {"t": "seekCanceled"}
+
+    async def ws_accept_seek(self, conn: Conn, msg: dict):
+        user = self._need_user(conn)
+        if user["is_bot"]:
+            raise GameError("bot_forbidden", "боты не могут принимать заявки из лобби")
+        seek = self.seeks.get(str(msg.get("seek")))
+        if seek is None:
+            raise GameError("not_found", "заявка уже снята")
+        if seek.user_id == user["id"]:
+            raise GameError("bad_request", "нельзя принять свою заявку")
+        if seek.rating_range is not None:
+            perf_rating = self.db.get_rating(user["id"], seek.perf)["rating"]
+            if not seek.rating_range[0] <= perf_rating <= seek.rating_range[1]:
+                raise GameError("rating_range", "ваш рейтинг вне диапазона заявки")
+        self.seeks.remove(seek.id)
+        owner = self.db.get_user(seek.user_id)
+        owner_white = assign_colors(seek.color, "random")
+        white, black = (owner, user) if owner_white else (user, owner)
+        await self.create_game(white, black, seek.tc, seek.rated)
+        return None
+
+    async def _pair_seeks(self) -> None:
+        for a, b in self.seeks.find_pairs():
+            self._lobby_dirty = True
+            ua, ub = self.db.get_user(a.user_id), self.db.get_user(b.user_id)
+            white, black = (ua, ub) if assign_colors(a.color, b.color) else (ub, ua)
+            try:
+                await self.create_game(white, black, a.tc, a.rated)
+            except GameError as exc:
+                log.warning("pairing failed: %s", exc.message)
+
+    async def _matchmaking_loop(self) -> None:
+        while True:
+            await asyncio.sleep(1.0)
+            await self._pair_seeks()
+            if self._lobby_dirty:
+                self._lobby_dirty = False
+                await self.hub.to_room("lobby", self._lobby_snapshot())
+
+    async def _housekeeping_loop(self) -> None:
+        while True:
+            await asyncio.sleep(30)
+            for ch in [c for c in self.challenges.values() if c.expired]:
+                self.challenges.pop(ch.id, None)
+                await self.hub.to_user(ch.challenger_id, {"t": "challengeCanceled", "id": ch.id, "reason": "expired"})
+                await self.hub.to_user(ch.dest_id, {"t": "challengeCanceled", "id": ch.id, "reason": "expired"})
+            now = time.time()
+            for ip in [ip for ip, q in self._login_attempts.items() if not q or now - q[-1] > 120]:
+                del self._login_attempts[ip]
+
+    # -- challenges
+
+    async def ws_challenge(self, conn: Conn, msg: dict):
+        user = self._need_user(conn)
+        ch = await self.create_challenge(user, str(msg.get("to", "")), msg.get("tc"), bool(msg.get("rated")),
+                                         msg.get("color", "random"), msg.get("fen"))
+        return {"t": "challengeSent", "challenge": ch.to_json()}
+
+    async def create_challenge(self, user, dest_name: str, tc_value, rated: bool, color: str,
+                               fen: str | None = None, rematch_of: str | None = None) -> Challenge:
+        dest = self.db.get_user_by_name(dest_name)
+        if dest is None or dest["disabled"]:
+            raise GameError("not_found", "такого пользователя нет")
+        if dest["id"] == user["id"]:
+            raise GameError("bad_request", "нельзя вызвать самого себя")
+        tc = TimeControl.parse(tc_value)
+        if color not in ("random", "white", "black"):
+            color = "random"
+        if fen:
+            try:
+                fen = Board(fen).fen()
+            except InvalidFenError as exc:
+                raise GameError("bad_fen", str(exc)) from None
+            if fen == STARTING_FEN:
+                fen = None
+        rated = rated and tc is not None and fen is None
+        if dest["builtin"] and not self.bots.can_accept(dest["username"]):
+            raise GameError("bot_busy", "бот сейчас занят, попробуйте позже")
+        perf = tc.perf if tc else "correspondence"
+        ch = Challenge(user["id"], user["username"], round(self.db.get_rating(user["id"], perf)["rating"]),
+                       dest["id"], dest["username"], tc, rated, color, fen, rematch_of)
+        self.challenges[ch.id] = ch
+        await self.hub.to_user(dest["id"], {"t": "challenge", "challenge": ch.to_json()})
+        if dest["builtin"]:
+            self._spawn(self._bot_accept(ch.id))
+        return ch
+
+    async def _bot_accept(self, challenge_id: str) -> None:
+        await asyncio.sleep(0.2)
+        ch = self.challenges.get(challenge_id)
+        if ch is not None:
+            await self.accept_challenge(ch.dest_id, challenge_id)
+
+    async def accept_challenge(self, user_id: int, challenge_id: str) -> LiveGame:
+        ch = self.challenges.get(challenge_id)
+        if ch is None or ch.dest_id != user_id:
+            raise GameError("not_found", "вызов не найден")
+        del self.challenges[challenge_id]
+        challenger, dest = self.db.get_user(ch.challenger_id), self.db.get_user(ch.dest_id)
+        challenger_white = assign_colors(ch.color, "random")
+        white, black = (challenger, dest) if challenger_white else (dest, challenger)
+        return await self.create_game(white, black, ch.tc, ch.rated, ch.fen, challenge=ch)
+
+    async def ws_accept_challenge(self, conn: Conn, msg: dict):
+        user = self._need_user(conn)
+        await self.accept_challenge(user["id"], str(msg.get("challenge")))
+        return None
+
+    async def ws_decline_challenge(self, conn: Conn, msg: dict):
+        user = self._need_user(conn)
+        ch = self.challenges.get(str(msg.get("challenge")))
+        if ch is None or ch.dest_id != user["id"]:
+            raise GameError("not_found", "вызов не найден")
+        del self.challenges[ch.id]
+        reason = _clean_text(msg.get("reason", ""), 100) or "declined"
+        await self.hub.to_user(ch.challenger_id, {"t": "challengeDeclined", "id": ch.id, "by": user["username"],
+                                                  "reason": reason})
+        return {"t": "challengeDeclined", "id": ch.id, "by": user["username"], "reason": reason}
+
+    async def ws_cancel_challenge(self, conn: Conn, msg: dict):
+        user = self._need_user(conn)
+        ch = self.challenges.get(str(msg.get("challenge")))
+        if ch is None or ch.challenger_id != user["id"]:
+            raise GameError("not_found", "вызов не найден")
+        del self.challenges[ch.id]
+        await self.hub.to_user(ch.dest_id, {"t": "challengeCanceled", "id": ch.id, "reason": "canceled"})
+        return {"t": "challengeCanceled", "id": ch.id, "reason": "canceled"}
+
+    # -- games
+
+    def _new_game_id(self) -> str:
+        while True:
+            game_id = auth.new_id(8)
+            if game_id not in self.games and not self.db.game_exists(game_id):
+                return game_id
+
+    async def create_game(self, white_row, black_row, tc: TimeControl | None, rated: bool,
+                          fen: str | None = None, challenge: Challenge | None = None) -> LiveGame:
+        perf = tc.perf if tc else "correspondence"
+        rated = rated and tc is not None and fen is None
+        game = LiveGame(self._new_game_id(), self._player(white_row, perf), self._player(black_row, perf), tc,
+                        rated, fen or STARTING_FEN)
+        self.db.insert_game(game.db_row())
+        self.games[game.id] = game
+        room = f"game:{game.id}"
+        for player in game.players:
+            if self.seeks.remove_user(player.id):
+                self._lobby_dirty = True
+            self.hub.join_user(player.id, room)
+        for color in (WHITE, BLACK):
+            self.bots.attach(game, color)
+        data = game.to_json()
+        event = {"t": "gameStart", "game": data}
+        if challenge is not None:
+            event["challenge"] = challenge.id
+        await self.hub.to_room(room, event)
+        self._lobby_dirty = True
+        self._schedule(game)
+        self._kick_bot(game)
+        return game
+
+    def _game_and_color(self, conn: Conn, msg: dict) -> tuple[LiveGame, int]:
+        user = self._need_user(conn)
+        game = self.games.get(str(msg.get("game")))
+        if game is None:
+            raise GameError("not_found", "партия не найдена или уже закончилась")
+        color = game.color_of(user["id"])
+        if color is None:
+            raise GameError("not_player", "вы не участник этой партии")
+        return game, color
+
+    async def ws_move(self, conn: Conn, msg: dict):
+        game, color = self._game_and_color(conn, msg)
+        await self.play_move(game, color, str(msg.get("move", "")))
+        return None
+
+    async def play_move(self, game: LiveGame, color: int, text: str) -> None:
+        status, outcome = game.make_move(color, text)
+        if status == "flag":
+            await self._flag(game)
+            return
+        self._persist(game)
+        await self.hub.to_room(f"game:{game.id}", {
+            "t": "gameMove", "game": game.id, "ply": game.ply, "uci": game.moves[-1], "san": game.sans[-1],
+            "fen": game.board.fen(), "turn": color_name(game.turn), "check": game.board.is_check(),
+            "clock": game.clock_json(), "legal": game.legal_moves() if outcome is None else [],
+            "drawOffer": color_name(game.draw_offer)})
+        if outcome is not None:
+            await self.end_game(game, OUTCOME_STATUS[outcome.termination], outcome.winner)
+        else:
+            self._schedule(game)
+            self._kick_bot(game)
+
+    def _persist(self, game: LiveGame) -> None:
+        self.db.update_game(game.id, moves=" ".join(game.moves), clock_log=" ".join(map(str, game.clock_log)),
+                            clock_white=game.clock[WHITE] if game.clock else None,
+                            clock_black=game.clock[BLACK] if game.clock else None)
+
+    async def ws_resign(self, conn: Conn, msg: dict):
+        game, color = self._game_and_color(conn, msg)
+        await self.resign(game, color)
+        return None
+
+    async def resign(self, game: LiveGame, color: int) -> None:
+        if game.ply < 2:
+            await self.end_game(game, "aborted", None)
+        else:
+            await self.end_game(game, "resign", color ^ 1)
+
+    async def ws_abort(self, conn: Conn, msg: dict):
+        game, color = self._game_and_color(conn, msg)
+        if game.ply >= 2:
+            raise GameError("too_late", "прервать можно только до второго хода, теперь можно сдаться")
+        await self.end_game(game, "aborted", None)
+        return None
+
+    async def ws_draw(self, conn: Conn, msg: dict):
+        game, color = self._game_and_color(conn, msg)
+        offer = msg.get("offer", True)
+        room = f"game:{game.id}"
+        if offer:
+            if game.ply < 2:
+                raise GameError("too_early", "ничью можно предложить после первых ходов")
+            if game.draw_offer == color ^ 1:
+                await self.end_game(game, "draw", None)
+            elif game.draw_offer is None:
+                game.draw_offer = color
+                await self.hub.to_room(room, {"t": "drawOffer", "game": game.id, "by": color_name(color)})
+                if self.bots.get(game.id, color ^ 1) is not None:
+                    self._spawn(self._bot_answer_draw(game, color ^ 1))
+        elif game.draw_offer == color ^ 1:
+            game.draw_offer = None
+            await self.hub.to_room(room, {"t": "drawDeclined", "game": game.id, "by": color_name(color)})
+        return None
+
+    async def _bot_answer_draw(self, game: LiveGame, bot_color: int) -> None:
+        """Built-in bots accept a draw when their engine thinks the position is dead equal."""
+        await asyncio.sleep(0.5)
+        if game.finished or game.draw_offer != bot_color ^ 1:
+            return
+        accept = False
+        try:
+            async with self._eval_semaphore:
+                engine = await self.engine_config.start()
+                try:
+                    result = await engine.go(game.initial_fen, game.moves, movetime=300)
+                finally:
+                    await engine.quit()
+            score = result.info.score
+            if score is not None and score.mate is None:
+                mine = score.cp if game.turn == bot_color else -(score.cp or 0)
+                accept = abs(mine or 0) <= 30 and game.ply >= 40
+        except EngineError:
+            pass
+        if game.finished or game.draw_offer != bot_color ^ 1:
+            return
+        if accept:
+            await self.end_game(game, "draw", None)
+        else:
+            game.draw_offer = None
+            await self.hub.to_room(f"game:{game.id}", {"t": "drawDeclined", "game": game.id,
+                                                       "by": color_name(bot_color)})
+
+    async def ws_rematch(self, conn: Conn, msg: dict):
+        user = self._need_user(conn)
+        game_id = str(msg.get("game"))
+        if game_id in self.games:
+            raise GameError("game_in_progress", "партия ещё идёт")
+        row = self.db.get_game(game_id)
+        if row is None or row["source"] != "live" or user["id"] not in (row["white_id"], row["black_id"]):
+            raise GameError("not_found", "партия не найдена")
+        my_color = "white" if row["white_id"] == user["id"] else "black"
+        opponent_id = row["black_id"] if my_color == "white" else row["white_id"]
+        for ch in list(self.challenges.values()):
+            if ch.rematch_of == game_id and ch.dest_id == user["id"]:
+                await self.accept_challenge(user["id"], ch.id)
+                return None
+        opponent = self.db.get_user(opponent_id)
+        tc = {"base": row["tc_base"], "inc": row["tc_inc"]} if row["tc_base"] is not None else None
+        fen = row["initial_fen"] if row["initial_fen"] != STARTING_FEN else None
+        ch = await self.create_challenge(user, opponent["username"], tc, bool(row["rated"]),
+                                         "black" if my_color == "white" else "white", fen, rematch_of=game_id)
+        return {"t": "challengeSent", "challenge": ch.to_json()}
+
+    async def ws_watch(self, conn: Conn, msg: dict):
+        game_id = str(msg.get("game"))
+        data = self._game_json_or_error(game_id)
+        self.hub.join(conn, f"game:{game_id}")
+        return {"t": "gameFull", "game": data}
+
+    def _game_json_or_error(self, game_id: str) -> dict:
+        try:
+            return self._game_json(game_id)
+        except HttpError:
+            raise GameError("not_found", "партия не найдена") from None
+
+    async def ws_unwatch(self, conn: Conn, msg: dict):
+        game_id = str(msg.get("game"))
+        game = self.games.get(game_id)
+        if game is not None and game.color_of(conn.user_id) is not None:
+            return None  # players keep receiving their game's events
+        self.hub.leave(conn, f"game:{game_id}")
+        return None
+
+    def _schedule(self, game: LiveGame) -> None:
+        old = self.timers.pop(game.id, None)
+        if old is not None:
+            old.cancel()
+        deadline = game.deadline()
+        if deadline is None:
+            return
+        loop = asyncio.get_running_loop()
+        delay = max(0.0, deadline - time.monotonic()) + 0.02
+        self.timers[game.id] = loop.call_later(delay, lambda: self._spawn(self._on_timer(game.id)))
+
+    async def _on_timer(self, game_id: str) -> None:
+        game = self.games.get(game_id)
+        if game is None or game.finished:
+            return
+        deadline = game.deadline()
+        if deadline is None:
+            return
+        if time.monotonic() < deadline:
+            self._schedule(game)
+            return
+        if game.ply < 2:
+            await self.end_game(game, "aborted", None)
+        else:
+            await self._flag(game)
+
+    async def _flag(self, game: LiveGame) -> None:
+        loser = game.turn
+        winner = loser ^ 1
+        if not game.board.has_mating_material(winner):
+            winner = None
+        game.clock[loser] = 0
+        await self.end_game(game, "timeout", winner)
+
+    def _kick_bot(self, game: LiveGame) -> None:
+        if game.finished:
+            return
+        color = game.turn
+        bot_game = self.bots.get(game.id, color)
+        if bot_game is None or (bot_game.task is not None and not bot_game.task.done()):
+            return
+
+        async def submit(move: str | None) -> None:
+            if game.finished:
+                return
+            if move is None:
+                await self.resign(game, color)
+                return
+            try:
+                await self.play_move(game, color, move)
+            except GameError as exc:
+                log.warning("bot %s played a bad move %s: %s", game.players[color].name, move, exc.message)
+                await self.resign(game, color)
+
+        bot_game.task = self._spawn(self.bots.play_turn(game, color, submit))
+
+    async def end_game(self, game: LiveGame, status: str, winner: int | None) -> None:
+        if game.finished:
+            return
+        timer = self.timers.pop(game.id, None)
+        if timer is not None:
+            timer.cancel()
+        game.finish(status, winner)
+        ratings = None
+        if game.rated and status != "aborted" and game.ply >= 2:
+            ratings = self._rate(game)
+        self._persist(game)
+        self.db.update_game(game.id, status=game.status, result=game.result, ended_at=game.ended_at,
+                            white_diff=game.rating_diff[0] if game.rating_diff else None,
+                            black_diff=game.rating_diff[1] if game.rating_diff else None)
+        self.games.pop(game.id, None)
+        await self.hub.to_room(f"game:{game.id}", {
+            "t": "gameEnd", "game": game.id, "status": game.status, "result": game.result,
+            "winner": color_name(game.winner), "clock": game.clock_json(),
+            "ratingDiff": {"white": game.rating_diff[0], "black": game.rating_diff[1]} if game.rating_diff else None,
+            "ratings": ratings})
+        self._lobby_dirty = True
+        await self.bots.detach_game(game.id)
+
+    def _rate(self, game: LiveGame) -> dict:
+        now = time.time()
+        current = []
+        for player in game.players:
+            r = self.db.get_rating(player.id, game.perf)
+            idle_days = (now - r["updated_at"]) / 86400 if r["updated_at"] else 0
+            current.append((r, Glicko(r["rating"], r["rd"], r["vol"]).decayed(idle_days)))
+        score_white = 1.0 if game.winner == WHITE else 0.0 if game.winner == BLACK else 0.5
+        new_white, new_black = rate_game(current[0][1], current[1][1], score_white)
+        with self.db.transaction():
+            self.db.save_rating(game.white.id, game.perf, new_white, score_white)
+            self.db.save_rating(game.black.id, game.perf, new_black, 1.0 - score_white)
+        game.rating_diff = (round(new_white.rating) - round(current[0][0]["rating"]),
+                            round(new_black.rating) - round(current[1][0]["rating"]))
+        game.new_ratings = (round(new_white.rating), round(new_black.rating))
+        return {"white": game.new_ratings[0], "black": game.new_ratings[1]}
+
+    # -- chat
+
+    def _chat_room(self, conn: Conn, room: str):
+        """Resolve a client room name to (storage key, recipients-callback)."""
+        if room == "lobby":
+            return "lobby", None
+        if room.startswith("game:"):
+            game_id = room[5:]
+            if game_id not in self.games and not self.db.game_exists(game_id):
+                raise GameError("not_found", "партия не найдена")
+            return room, None
+        if room.startswith("dm:"):
+            user = self._need_user(conn)
+            other = self.db.get_user_by_name(room[3:])
+            if other is None or other["id"] == user["id"]:
+                raise GameError("not_found", "собеседник не найден")
+            a, b = sorted((user["id"], other["id"]))
+            return f"dm:{a}:{b}", other
+        raise GameError("bad_room", "неизвестная комната")
+
+    async def ws_chat(self, conn: Conn, msg: dict):
+        user = self._need_user(conn)
+        text = _clean_text(msg.get("text"), 400)
+        if not text:
+            raise GameError("empty", "пустое сообщение")
+        times = self._chat_times[user["id"]]
+        now = time.time()
+        while times and now - times[0] > 10:
+            times.popleft()
+        if len(times) >= 6:
+            raise GameError("rate_limited", "не так быстро")
+        times.append(now)
+        room = str(msg.get("room", ""))
+        key, other = self._chat_room(conn, room)
+        self.db.add_chat(key, user["id"], user["username"], text, now)
+        line = {"user": user["username"], "bot": bool(user["is_bot"]), "text": text, "ts": int(now * 1000)}
+        if other is None:
+            await self.hub.to_room(room, {"t": "chat", "room": room, **line})
+        else:
+            await self.hub.to_user(other["id"], {"t": "chat", "room": f"dm:{user['username']}", **line})
+            await self.hub.to_user(user["id"], {"t": "chat", "room": f"dm:{other['username']}", **line})
+        return None
+
+    async def ws_chat_history(self, conn: Conn, msg: dict):
+        room = str(msg.get("room", ""))
+        key, _ = self._chat_room(conn, room)
+        rows = self.db.chat_history(key, 60)
+        return {"t": "chatHistory", "room": room,
+                "messages": [{"user": r["username"], "text": r["text"], "ts": int(r["ts"] * 1000)} for r in rows]}
+
+    # -- analysis board
+
+    async def ws_position(self, conn: Conn, msg: dict):
+        info = position_info(msg.get("fen"), msg.get("moves"))
+        return {"t": "position", **info}
+
+    async def _stop_conn_analysis(self, conn: Conn) -> None:
+        task = conn.analysis_task
+        conn.analysis_task = None
+        if task is not None and not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    async def ws_analyse_stop(self, conn: Conn, msg: dict):
+        await self._stop_conn_analysis(conn)
+        return None
+
+    async def ws_analyse(self, conn: Conn, msg: dict):
+        info = position_info(msg.get("fen"), msg.get("moves"))
+        await self._stop_conn_analysis(conn)
+        if info["outcome"] is not None:
+            return {"t": "evalDone", "fen": info["fen"], "outcome": info["outcome"]}
+        movetime = _int(msg.get("movetime"), 4000, 100, 30000)
+        multipv = _int(msg.get("multipv"), 1, 1, 3)
+        ref = msg.get("id")
+        board = Board(info["fen"])
+        turn = board.turn
+        fen = info["fen"]
+
+        async def run():
+            last_sent = 0.0
+            async with self._eval_semaphore:
+                engine = await self.engine_config.start()
+                try:
+                    if multipv > 1 and "MultiPV" in engine.options:
+                        await engine.configure({"MultiPV": multipv})
+
+                    async def on_info(item):
+                        nonlocal last_sent
+                        now = time.monotonic()
+                        if now - last_sent < 0.15 and item.multipv == 1:
+                            return
+                        last_sent = now
+                        await conn.send(self._eval_message(fen, board, turn, item, ref))
+
+                    result = await engine.go(fen, (), movetime=movetime, on_info=on_info)
+                    final = self._eval_message(fen, board, turn, result.info, ref)
+                    final["t"] = "evalDone"
+                    final["best"] = result.bestmove
+                    await conn.send(final)
+                finally:
+                    await engine.quit()
+
+        conn.analysis_task = asyncio.create_task(run())
+        return None
+
+    def _eval_message(self, fen: str, board: Board, turn: int, item, ref) -> dict:
+        pv_san = []
+        b = board.copy()
+        try:
+            for text in item.pv[:12]:
+                mv = b.parse_uci(text)
+                pv_san.append(b.san(mv))
+                b.push(mv)
+        except (IllegalMoveError, ValueError):
+            pass
+        msg = {"t": "eval", "fen": fen, "depth": item.depth, "multipv": item.multipv, "nodes": item.nodes,
+               "score": eval_json(item.score, turn), "pv": item.pv[:12], "pvSan": pv_san,
+               "engine": self.engine_config.name}
+        if ref is not None:
+            msg["re"] = ref
+        return msg
+
+
+async def run_server(config: ServerConfig) -> None:
+    server = ChessServer(config)
+    await server.start()
+    try:
+        await asyncio.Event().wait()
+    finally:
+        await server.stop()

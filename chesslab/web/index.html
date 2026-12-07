@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ChessLab</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%E2%99%9E%3C/text%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/static/css/style.css">
+  <script type="module" src="/static/js/app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="logo" href="#/"><span class="logo-icon">&#9822;</span> ChessLab</a>
+    <nav class="nav">
+      <a href="#/">Играть</a>
+      <a href="#/bots">Боты</a>
+      <a href="#/analysis">Анализ</a>
+      <a href="#/training">Тренировка</a>
+      <a href="#/tv">Смотреть</a>
+      <a href="#/top">Рейтинг</a>
+      <a href="#/import">Импорт</a>
+    </nav>
+    <div class="account" id="account"></div>
+  </header>
+  <main id="main"></main>
+  <div id="toasts" class="toasts"></div>
+  <div id="conn-status" class="conn-status hidden">Нет соединения с сервером…</div>
+</body>
+</html>
