@@ -89,6 +89,7 @@ python -m chesslab serve     [--host H] [--port P] [--db PATH] [--stockfish auto
                              [--bot NAME=CMD ...] [--bots FILE.json] [--no-builtin-bots]
                              [--workers N] [--analysis-depth N]
                              [--secure-cookies] [--public-url URL] [--closed] [--trust-proxy]
+                             [--admin-api-tokens]
 python -m chesslab engine                         # встроенный UCI-движок (stdin/stdout)
 python -m chesslab bridge   --token T [--url ws://host:8080/ws] [--engine stockfish|builtin|CMD]
                              [--option NAME=VALUE ...] [--accept all|casual|rated|none]
@@ -179,16 +180,54 @@ python -m chesslab import-puzzles lichess_db_puzzle.csv --limit 50000 --db data/
 
 ### Развёртывание
 
-Сервер говорит на HTTP/1.1 и WebSocket без TLS. Для доступа из интернета поставьте перед ним
-nginx или Caddy с HTTPS (не забудьте проксировать `Upgrade` для `/ws`) и запускайте с
-`--secure-cookies --public-url https://chess.example.com --trust-proxy`. Флаг `--trust-proxy` нужен,
-чтобы сервер видел настоящие адреса посетителей из `X-Forwarded-For` (прокси должен его выставлять:
-`proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`). Без него все выглядят как 127.0.0.1:
-ограничение попыток входа становится общим на весь сайт, а лимит соединений с одного адреса не работает.
-Наружу открывайте только прокси, а сам сервер оставьте на `127.0.0.1`: иначе с `--trust-proxy` любой
-сможет подделать свой адрес. Флаг `--closed` закрывает регистрацию.
-Все данные лежат в одном файле SQLite: для резервной копии хватит `sqlite3 data/chesslab.sqlite3
-".backup backup.sqlite3"`.
+Сервер говорит на HTTP/1.1 и WebSocket без TLS, поэтому сам он слушает только `127.0.0.1`, а наружу
+его выводит туннель или обратный прокси с HTTPS. Запускайте с `--secure-cookies --public-url
+https://ваш-адрес`. Флаг `--closed` закрывает регистрацию.
+
+**Как службу systemd (Raspberry Pi и любой Linux с systemd).** Из папки с репозиторием:
+
+```sh
+sudo python3 deploy/install.py --dry-run   # только показать, что будет сделано
+sudo python3 deploy/install.py             # установить и перенести данные
+```
+
+Скрипт находит работающий сервер и берёт его параметры как есть: порт, адрес, движки, все флаги.
+Он создаёт системного пользователя `chesslab` без входа в систему и кладёт код в `/opt/chesslab/app`
+(код принадлежит root, сервер не может его менять). Движки из домашней папки он копирует
+в `/opt/chesslab/engines` и проверяет каждый в той же песочнице, в которой будет работать служба.
+Если движок там не запускается, скрипт останавливается и старый сервер не трогает.
+
+Потом скрипт останавливает старый сервер и копирует базу и `bots.json` в `/var/lib/chesslab`.
+Старые файлы остаются на месте. Затем он запускает `chesslab.service` и ждёт ответа `/api/health`,
+а если служба не ответила, сам всё откатывает.
+
+Служба пишет только в `/var/lib/chesslab`, остальная система для неё только для чтения. Домашние
+папки ей не видны, повысить права она не может.
+
+- Обновление: `git pull && sudo python3 deploy/install.py`. Если новый код не запустился, вернётся
+  предыдущий.
+- Откат к прежнему запуску: `sudo python3 /opt/chesslab/app/deploy/install.py rollback`. База со
+  всем, что сыграно после установки, копируется обратно на старое место, старый сервер
+  запускается снова.
+- Логи: `journalctl -u chesslab -f`. Состояние: `sudo python3 deploy/install.py status`.
+- Задачи lichess от имени службы: `cp puzzles.csv /tmp/ && cd /opt/chesslab/app && sudo -u chesslab
+  python3 -m chesslab import-puzzles /tmp/puzzles.csv --db /var/lib/chesslab/chesslab.sqlite3`.
+
+**Адреса посетителей и `--trust-proxy`.** Флаг заставляет сервер верить заголовку `X-Forwarded-For`.
+Включайте его только за прокси, который сам ставит этот заголовок, например nginx с
+`proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`. Туннели вроде opentunnel.xyz передают
+соединение как есть и такого заголовка не добавляют: за ними `--trust-proxy` позволит любому
+посетителю подставить чужой адрес. Без настоящих адресов все посетители видны как 127.0.0.1, поэтому
+лимит попыток входа с одного адреса становится общим на сайт. Перебор паролей всё равно сдерживает
+блокировка аккаунта после 20 неудачных попыток за 15 минут.
+
+**Администрирование.** Страницы `/api/admin/...` открываются только после входа на сайте (cookie или
+токен, который выдаёт вход). API-токены из `/api/tokens` туда не пускают: если такой токен утечёт
+вместе со скриптом или ботом, им не получится управлять сервером. Если вам нужно администрировать из
+скрипта, запустите сервер с `--admin-api-tokens`.
+
+Все данные лежат в одном файле SQLite: для резервной копии хватит `sqlite3 /var/lib/chesslab/chesslab.sqlite3
+".backup backup.sqlite3"` (или `data/chesslab.sqlite3`, если сервер запущен без службы).
 
 ## Архитектура
 

@@ -91,6 +91,7 @@ class ServerConfig:
     workers: int | None = None                # CPU slots for engine searches (default: cores - 1)
     bots_file: str | None = None              # server bots (default: bots.json next to the database)
     trust_proxy: bool = False                 # behind a reverse proxy: take the client address from X-Forwarded-For
+    admin_api_tokens: bool = False            # let API tokens (not only a sign-in on the site) use admin powers
 
 
 def _clean_text(text, limit: int) -> str:
@@ -737,7 +738,7 @@ class ChessServer:
         for gid in [g for g in self._analysis_requests if not self.analysis.is_running(g)]:
             del self._analysis_requests[gid]
         mine = sum(1 for uid in self._analysis_requests.values() if uid == user["id"])
-        if not user["is_admin"] and mine >= MAX_ANALYSES_PER_USER:
+        if not self.is_admin(user) and mine >= MAX_ANALYSES_PER_USER:
             raise HttpError(429, "дождитесь окончания разбора ваших прошлых партий", "rate_limited")
         self._analysis_requests[game_id] = user["id"]
         position = self.analysis.start(game_id, row["initial_fen"], moves, self._analysis_progress,
@@ -1082,10 +1083,23 @@ class ChessServer:
 
     # -- administration
 
+    def is_admin(self, user) -> bool:
+        """Admin powers need a sign-in on the site (a session token, from the cookie or as Bearer).
+        An API token made for a bot or a script does not carry them, so a leaked one cannot open the
+        admin pages, unless the server runs with --admin-api-tokens."""
+        if user is None or not user["is_admin"]:
+            return False
+        if self.config.admin_api_tokens:
+            return True
+        return "token_kind" in user.keys() and user["token_kind"] == "session"
+
     def _require_admin(self, req: Request):
         user = self._require_user(req)
         if not user["is_admin"]:
             raise HttpError(403, "только для администратора", "forbidden")
+        if not self.is_admin(user):
+            raise HttpError(403, "страницы администратора открываются только после входа на сайте, "
+                                 "API-токены туда не пускают", "admin_session_required")
         return user
 
     async def http_admin_status(self, req: Request) -> Response:

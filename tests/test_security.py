@@ -143,3 +143,34 @@ class AbuseLimitTest(ServerTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AdminSessionOnlyTest(ServerTestCase):
+    async def api_token(self, session_token: str) -> str:
+        res = await http(self.port, "POST", "/api/tokens", {"name": "script"}, token=session_token)
+        self.assertEqual(res.status, 201, res.text)
+        return res.json()["token"]
+
+    async def test_api_tokens_cannot_use_admin_pages(self):
+        admin, _ = await self.register("boss")          # the first account is the admin
+        api = await self.api_token(admin)
+        res = await http(self.port, "GET", "/api/admin/status", token=api)
+        self.assertEqual(res.status, 403)
+        self.assertEqual(res.json()["code"], "admin_session_required")
+        self.assertEqual((await http(self.port, "GET", "/api/admin/status", token=admin)).status, 200)
+        res = await http(self.port, "POST", "/api/login", {"username": "boss", "password": "secret1"})
+        cookie = res.header("set-cookie").split(";")[0]
+        self.assertEqual((await http(self.port, "GET", "/api/admin/status", headers={"Cookie": cookie})).status, 200)
+
+    async def test_non_admin_still_forbidden(self):
+        await self.register("boss")
+        user, _ = await self.register("pleb")
+        res = await http(self.port, "GET", "/api/admin/status", token=user)
+        self.assertEqual(res.status, 403)
+        self.assertNotIn("admin_session_required", res.text)
+
+    async def test_option_lets_api_tokens_in(self):
+        admin, _ = await self.register("boss")
+        api = await self.api_token(admin)
+        self.server.config.admin_api_tokens = True
+        self.assertEqual((await http(self.port, "GET", "/api/admin/status", token=api)).status, 200)
