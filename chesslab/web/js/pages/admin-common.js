@@ -11,6 +11,7 @@ const TABS = [
   ['#/admin/people', 'users', tr('Люди'), /^#\/admin\/(people|address)/],
   ['#/admin/feed', 'bolt', tr('Лента'), /^#\/admin\/feed$/],
   ['#/admin/messages', 'chat', tr('Сообщения'), /^#\/admin\/messages$/],
+  ['#/admin/announce', 'send', tr('Объявления'), /^#\/admin\/announce$/],
   ['#/admin/audit', 'key', tr('Журнал'), /^#\/admin\/audit$/],
 ];
 
@@ -96,6 +97,8 @@ const AUDIT = {
   note: tr('оставил заметку'), note_delete: tr('удалил заметку'), kick: tr('вывел из всех сессий'),
   ban: tr('заблокировал'), unban: tr('разблокировал'), make_admin: tr('назначил администратором'),
   remove_admin: tr('снял права администратора'), revoke_session: tr('закрыл сессию'),
+  announce: tr('опубликовал объявление'), announce_on: tr('включил объявление'), announce_off: tr('выключил объявление'),
+  announce_delete: tr('удалил объявление'),
 };
 
 export function auditText(a) {
@@ -106,6 +109,7 @@ export function auditText(a) {
   if (a.action === 'read_private' && d.search) text += ` (${tr('поиск «{q}»', { q: d.search })})`;
   if (a.action === 'read_private' && d.feed) text += ` (${tr('лента')})`;
   if (a.action === 'note' && d.text) text += `: ${d.text}`;
+  if (a.action === 'announce' && d.text) text += `: ${d.text}`;
   return text;
 }
 

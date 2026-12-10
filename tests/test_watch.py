@@ -1,5 +1,6 @@
 """What administrators can see: event log, addresses and devices, dossiers, feed, message search, audit."""
 
+import asyncio
 import unittest
 
 from chesslab.server.watch import describe_ua
@@ -204,6 +205,66 @@ class WatchTest(ServerTestCase):
         by_kind = {e["kind"]: e for e in events}
         self.assertEqual(by_kind["profile"]["data"], {"bio": "chess fan", "was": ""})
         self.assertEqual(by_kind["token_create"]["data"], {"name": "my bot"})
+
+
+class AnnouncementsTest(ServerTestCase):
+    async def test_shown_once_and_only_to_older_accounts(self):
+        ta, _ = await self.register("alice")
+        tb, _ = await self.register("bob")
+        post = lambda body, token=ta: http(self.port, "POST", "/api/admin/announcements", body, token=token)
+        self.assertEqual((await post({"texts": {"en": "Hi"}}, tb)).status, 403)
+        self.assertEqual((await post({"texts": {"en": "  ", "sr": ""}})).status, 400)
+        guest = await self.ws()
+        bob = await self.ws(tb)
+        await asyncio.sleep(0.02)
+        res = await post({"texts": {"en": " Maintenance at 22:00 ", "ru": "Работы в 22:00", "de": "ignored"},
+                          "level": "warning", "hours": 2})
+        self.assertEqual(res.status, 201, res.text)
+        item = res.json()
+        self.assertEqual(item["texts"], {"en": "Maintenance at 22:00", "ru": "Работы в 22:00"})
+        self.assertEqual((item["level"], item["seen"], item["audience"]), ("warning", 0, 2))
+        self.assertGreater(item["expiresAt"], item["createdAt"])
+        # people who are online get it at once; a guest does not
+        pushed = await bob.expect("announcements")
+        self.assertEqual([a["id"] for a in pushed["items"]], [item["id"]])
+        self.assertFalse([m for m in guest.inbox if m.get("t") == "announcements"])
+        # an account made after the announcement never sees it
+        tc, _ = await self.register("carol")
+        late = await self.ws(tc, welcome=False)
+        self.assertEqual((await late.expect("welcome"))["announcements"], [])
+        # bob opens the site again: still unseen, so it is there; after "seen" it is gone for good
+        again = await self.ws(tb, welcome=False)
+        self.assertEqual([a["id"] for a in (await again.expect("welcome"))["announcements"]], [item["id"]])
+        self.assertEqual((await http(self.port, "POST", f"/api/announcements/{item['id']}/seen", {}, token=tb)).status, 200)
+        third = await self.ws(tb, welcome=False)
+        self.assertEqual((await third.expect("welcome"))["announcements"], [])
+        self.assertEqual((await http(self.port, "POST", f"/api/announcements/{item['id']}/seen", {})).status, 401)
+        listed = (await http(self.port, "GET", "/api/admin/announcements", token=ta)).json()
+        self.assertEqual((listed[0]["seen"], listed[0]["audience"]), (1, 2))
+        # alice has not seen it: switching off takes it away, with a push
+        alice = await self.ws(ta)
+        res = await http(self.port, "POST", f"/api/admin/announcements/{item['id']}", {"active": False}, token=ta)
+        self.assertFalse(res.json()["active"])
+        self.assertEqual((await alice.expect("announcements", pred=lambda m: not m["items"]))["items"], [])
+
+    async def test_limit_delete_and_audit(self):
+        ta, _ = await self.register("alice")
+        post = lambda body: http(self.port, "POST", "/api/admin/announcements", body, token=ta)
+        ids = [(await post({"texts": {"en": f"n{i}"}})).json()["id"] for i in range(5)]
+        self.assertEqual((await post({"texts": {"en": "one too many"}})).status, 400)
+        self.assertEqual((await http(self.port, "DELETE", f"/api/admin/announcements/{ids[0]}", token=ta)).status, 200)
+        self.assertEqual((await http(self.port, "DELETE", "/api/admin/announcements/9999", token=ta)).status, 404)
+        actions = [a["action"] for a in (await http(self.port, "GET", "/api/admin/audit", token=ta)).json()]
+        self.assertIn("announce", actions)
+        self.assertIn("announce_delete", actions)
+
+    async def test_expired_announcements_are_not_shown(self):
+        ta, alice = await self.register("alice")
+        self.server.db.add_announcement("alice", {"en": "old"}, "info", 1.0)
+        late = await self.ws(ta, welcome=False)
+        self.assertEqual((await late.expect("welcome"))["announcements"], [])
+        listed = (await http(self.port, "GET", "/api/admin/announcements", token=ta)).json()
+        self.assertTrue(listed[0]["expired"])
 
 
 if __name__ == "__main__":

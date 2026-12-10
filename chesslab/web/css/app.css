@@ -621,3 +621,12 @@ pre.code { background: var(--bg-2); border-radius: 10px; padding: 10px 12px; ove
 .stat-small { font-size: 1rem; line-height: 1.3; overflow-wrap: anywhere; }
 .stat-small .mono { font-size: .88rem; overflow-wrap: normal; white-space: nowrap; }
 button.list-item { background: none; border: 0; color: inherit; font: inherit; cursor: pointer; }
+
+/* announcements: one full screen, once */
+.announce-overlay { position: fixed; inset: 0; z-index: 1000; display: grid; place-items: center; padding: 20px;
+  background: rgba(20, 19, 17, .94); backdrop-filter: blur(6px); overflow-y: auto; }
+.announce-card { width: min(440px, 100%); display: flex; flex-direction: column; align-items: center; gap: 14px; text-align: center; }
+.announce-icon { width: 64px; height: 64px; border-radius: 20px; display: grid; place-items: center; background: rgba(91, 139, 209, .2); color: #a9c4ee; }
+.announce-icon.warn { background: rgba(239, 189, 52, .2); color: #f3d27a; }
+.announce-icon svg { width: 34px; height: 34px; }
+.announce-text { margin: 0 0 6px; font-size: 1.1rem; line-height: 1.5; font-weight: 650; white-space: pre-wrap; overflow-wrap: anywhere; }

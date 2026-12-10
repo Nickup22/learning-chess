@@ -3,7 +3,7 @@
 import { icon } from '../icons.js';
 import { tr } from '../i18n.js';
 import { api } from '../net.js';
-import { avatar, empty, fill, h, segmented, spinner, timeAgo, toast, toggle } from '../ui.js';
+import { avatar, confirmSheet, empty, fill, h, segmented, spinner, timeAgo, toast, toggle } from '../ui.js';
 import {
   adminOnly, adminTabs, auditText, deviceText, eventRow, fmtTime, ipLink, messageRow, moreButton, personLink, polling,
 } from './admin-common.js';
@@ -17,6 +17,7 @@ export async function render(main, params, ctx) {
   if (section === 'live') return live(body);
   if (section === 'feed') return feed(body);
   if (section === 'messages') return messages(body);
+  if (section === 'announce') return announce(body);
   return audit(body);
 }
 
@@ -209,3 +210,59 @@ async function audit(body) {
   return null;
 }
 
+
+// -- announcements
+
+const HOURS = [[0, tr('Без срока')], [1, tr('1 час')], [24, tr('1 день')], [168, tr('1 неделя')]];
+
+async function announce(body) {
+  const boxes = { en: h('textarea', { rows: '3', maxlength: '500', placeholder: 'English' }),
+    sr: h('textarea', { rows: '3', maxlength: '500', placeholder: 'Srpski' }),
+    ru: h('textarea', { rows: '3', maxlength: '500', placeholder: 'Русский' }) };
+  let level = 'info';
+  let hours = 0;
+  const list = h('div', { class: 'list' });
+  let items = [];
+
+  const draw = () => fill(list, items.length ? items.map((a) => {
+    const state = a.expired ? tr('истекло') : a.active ? tr('показывается') : tr('выключено');
+    return h('div', { class: 'list-item', style: { alignItems: 'flex-start' } }, icon(a.level === 'warning' ? 'alert' : 'info'),
+      h('div', { class: 'grow' },
+        h('div', { style: { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontWeight: 700 } }, Object.entries(a.texts).map(([l, t]) => `${l.toUpperCase()}: ${t}`).join('\n')),
+        h('div', { class: 'sub' }, `${a.admin} · ${fmtTime(a.createdAt)} · ${state}${a.expiresAt && !a.expired ? ' · ' + tr('до {time}', { time: fmtTime(a.expiresAt) }) : ''} · ${tr('прочитали: {seen} из {audience}', { seen: a.seen, audience: a.audience })}`)),
+      h('div', { class: 'row-wrap' },
+        a.expired ? null : h('button', { class: 'btn btn-secondary btn-small', onclick: () => toggle(a) }, a.active ? tr('Выключить') : tr('Включить')),
+        h('button', { class: 'icon-btn', 'aria-label': tr('Удалить'), onclick: () => remove(a) }, icon('trash'))));
+  }) : h('p', { class: 'muted' }, tr('Объявлений пока нет.')));
+
+  async function reload() { items = await api('GET', '/api/admin/announcements'); draw(); }
+  async function toggle(a) {
+    try { await api('POST', `/api/admin/announcements/${a.id}`, { active: !a.active }); await reload(); }
+    catch (err) { toast(err.message, { kind: 'error' }); }
+  }
+  async function remove(a) {
+    if (!(await confirmSheet(tr('Удалить объявление?'), tr('Оно пропадёт у всех, кто его ещё не видел.'), tr('Удалить')))) return;
+    try { await api('DELETE', `/api/admin/announcements/${a.id}`); await reload(); }
+    catch (err) { toast(err.message, { kind: 'error' }); }
+  }
+  async function publish() {
+    const texts = Object.fromEntries(Object.entries(boxes).map(([l, el]) => [l, el.value.trim()]));
+    if (!Object.values(texts).some(Boolean)) { toast(tr('Введите текст объявления'), { kind: 'error' }); return; }
+    try {
+      await api('POST', '/api/admin/announcements', { texts, level, hours });
+      for (const el of Object.values(boxes)) el.value = '';
+      toast(tr('Объявление опубликовано'), { kind: 'success' });
+      await reload();
+    } catch (err) { toast(err.message, { kind: 'error' }); }
+  }
+
+  body.append(h('div', { class: 'card stack' }, h('h2', {}, tr('Новое объявление')),
+    h('p', { class: 'muted', style: { margin: 0 } }, tr('Каждый увидит его один раз на весь экран при открытии сайта — только если его аккаунт создан раньше объявления. Достаточно одного текста: тем, для кого языка нет, покажется другой.')),
+    h('label', { class: 'field' }, 'English', boxes.en), h('label', { class: 'field' }, 'Srpski', boxes.sr), h('label', { class: 'field' }, 'Русский', boxes.ru),
+    h('label', { class: 'field' }, tr('Вид'), segmented([['info', tr('Обычное')], ['warning', tr('Важное')]], level, (v) => { level = v; })),
+    h('label', { class: 'field' }, tr('Сколько показывать'), segmented(HOURS, hours, (v) => { hours = v; })),
+    h('button', { class: 'btn btn-primary', onclick: publish }, tr('Опубликовать'))),
+  h('div', { class: 'card stack' }, h('h2', {}, tr('Объявления')), list));
+  await reload();
+  return null;
+}

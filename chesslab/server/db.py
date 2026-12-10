@@ -232,6 +232,24 @@ MIGRATIONS = [
     );
     CREATE INDEX audit_id ON audit(id);
     """,
+    # 5: announcements shown to everyone (one text per language)
+    """
+    CREATE TABLE announcements (
+        id INTEGER PRIMARY KEY,
+        created_at REAL NOT NULL,
+        admin_name TEXT NOT NULL,
+        texts TEXT NOT NULL,
+        level TEXT NOT NULL DEFAULT 'info',
+        expires_at REAL,
+        active INTEGER NOT NULL DEFAULT 1
+    );
+    CREATE TABLE announcement_seen (
+        announcement_id INTEGER NOT NULL,
+        user_id INTEGER NOT NULL,
+        ts REAL NOT NULL,
+        PRIMARY KEY (announcement_id, user_id)
+    );
+    """,
 ]
 
 
@@ -772,6 +790,48 @@ class Database:
             sql += " AND id < ?"
             args.append(before)
         return self._all(sql + " ORDER BY id DESC LIMIT ?", args + [limit])
+
+    # -- announcements ---------------------------------------------------------------------
+
+    def add_announcement(self, admin_name: str, texts: dict, level: str, expires_at: float | None) -> int:
+        return self.conn.execute(
+            "INSERT INTO announcements (created_at, admin_name, texts, level, expires_at) VALUES (?,?,?,?,?)",
+            (time.time(), admin_name, json.dumps(texts, ensure_ascii=False), level, expires_at)).lastrowid
+
+    def announcements(self, live_only: bool = False, limit: int = 50):
+        if live_only:
+            return self._all("SELECT * FROM announcements WHERE active = 1 AND (expires_at IS NULL OR expires_at > ?) "
+                             "ORDER BY id DESC LIMIT ?", (time.time(), limit))
+        return self._all("SELECT * FROM announcements ORDER BY id DESC LIMIT ?", (limit,))
+
+    def announcements_for(self, user_id: int, joined_at: float):
+        """Announcements this person has not seen yet: live ones published after the account existed."""
+        return self._all(
+            """SELECT * FROM announcements a WHERE a.active = 1 AND (a.expires_at IS NULL OR a.expires_at > ?1)
+               AND a.created_at > ?2 AND NOT EXISTS
+                 (SELECT 1 FROM announcement_seen s WHERE s.announcement_id = a.id AND s.user_id = ?3)
+               ORDER BY a.id LIMIT 5""", (time.time(), joined_at, user_id))
+
+    def mark_announcement_seen(self, announcement_id: int, user_id: int) -> None:
+        self.conn.execute("INSERT OR IGNORE INTO announcement_seen (announcement_id, user_id, ts) VALUES (?,?,?)",
+                          (announcement_id, user_id, time.time()))
+
+    def announcement_reach(self, announcement_id: int, created_at: float) -> tuple[int, int]:
+        """(people who have seen it, people it is meant for)."""
+        seen = self._one("SELECT COUNT(*) FROM announcement_seen WHERE announcement_id = ?", (announcement_id,))[0]
+        meant = self._one("SELECT COUNT(*) FROM users WHERE is_bot = 0 AND created_at < ?", (created_at,))[0]
+        return seen, meant
+
+    def get_announcement(self, announcement_id: int):
+        return self._one("SELECT * FROM announcements WHERE id = ?", (announcement_id,))
+
+    def set_announcement_active(self, announcement_id: int, active: bool) -> bool:
+        return self.conn.execute("UPDATE announcements SET active = ? WHERE id = ?",
+                                 (int(active), announcement_id)).rowcount > 0
+
+    def delete_announcement(self, announcement_id: int) -> bool:
+        self.conn.execute("DELETE FROM announcement_seen WHERE announcement_id = ?", (announcement_id,))
+        return self.conn.execute("DELETE FROM announcements WHERE id = ?", (announcement_id,)).rowcount > 0
 
 
 class _Transaction:

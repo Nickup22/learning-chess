@@ -34,6 +34,7 @@ from .hub import Conn, Hub
 from .lobby import Challenge, Seek, SeekPool, assign_colors
 from .puzzles import check_solution, next_expected, pick, puzzle_json, solution_moves
 from .tournaments import DEFAULT_ARENA_GAMES, TournamentDirector
+from .announcements import Announcements
 from .watch import Watch
 
 log = logging.getLogger("chesslab.server")
@@ -197,6 +198,7 @@ class ChessServer:
         self.analysis = AnalysisService(self.engines, self.review)
         self.tournaments = TournamentDirector(self)
         self.watch = Watch(self)
+        self.announcements = Announcements(self)
 
         self.router = Router()
         self._register_routes()
@@ -505,6 +507,7 @@ class ChessServer:
         r.add("POST", "/api/admin/settings", self.http_admin_settings)
         r.add("POST", "/api/admin/users/{name}", self.http_admin_user)
         self.watch.register(r)
+        self.announcements.register(r)
 
     @staticmethod
     async def _redirect(location: str) -> Response:
@@ -1213,7 +1216,8 @@ class ChessServer:
         user = conn.user
         await conn.send({"t": "welcome", "protocol": PROTOCOL_VERSION, "server": f"chesslab/{__version__}",
                          "user": self.user_json(user, ratings=True, me=True) if user else None,
-                         "engine": self.review.name, "client": web_version()})
+                         "engine": self.review.name, "client": web_version(),
+                         "announcements": self.announcements.pending(user)})
         if user is None:
             return
         self._lobby_dirty = True

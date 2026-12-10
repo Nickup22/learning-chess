@@ -6,6 +6,7 @@ import { sound, unlockAudio } from './sound.js';
 import { app } from './state.js';
 import { avatar, closeAllSheets, fill, goBack, h, languageSheet, sheet, toast } from './ui.js';
 import { applyDocumentLanguage, lang, tr } from './i18n.js';
+import { showPending } from './announce.js';
 
 const TABS = [
   ['#/', 'tab-play', tr('Играть'), /^#\/($|bots|game)/],
@@ -26,7 +27,7 @@ const ROUTES = [
   [/^#\/@\/([^/]+)$/, () => import('./pages/profile.js')],
   [/^#\/settings$/, () => import('./pages/settings.js')],
   [/^#\/admin$/, () => import('./pages/admin.js')],
-  [/^#\/admin\/(live|feed|messages|audit)$/, () => import('./pages/admin-feed.js')],
+  [/^#\/admin\/(live|feed|messages|audit|announce)$/, () => import('./pages/admin-feed.js')],
   [/^#\/admin\/(people|address)(?:\/([^/]+))?$/, () => import('./pages/admin-people.js')],
   [/^#\/tv$/, () => import('./pages/tv.js')],
   [/^#\/top$/, () => import('./pages/top.js')],
@@ -162,6 +163,7 @@ async function route() {
     }
     if (current.token !== token) return;
     const cleanup = await mod.render(els.main, match[0].slice(1), ctx);
+    showPending();
     if (current && current.token === token) current.cleanup = cleanup || null;
     else if (cleanup) cleanup();
   } catch (err) {
@@ -228,12 +230,15 @@ function bindSocket() {
   s.on('welcome', (msg) => {
     app.engine = msg.engine;
     if (msg.user) app.me = msg.user;
+    app.announcements = msg.announcements || [];
     if (msg.client) {
       if (app.clientVersion === null) app.clientVersion = msg.client;
       else if (msg.client !== app.clientVersion) app.stale = true;
     }
     renderNav();
+    showPending();
   });
+  s.on('announcements', (msg) => { app.announcements = msg.items || []; showPending(); });
   s.on('ongoing', (msg) => {
     ongoing = new Map(msg.games.map((g) => [g.id, g]));
     renderNav();

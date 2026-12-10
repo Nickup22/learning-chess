@@ -47,5 +47,6 @@ export const app = {
   installPrompt: null,
   navDepth: null,    // depth of the current page in this tab's history (0 = where the tab started)
   clientVersion: null, // fingerprint of the site's files when this page loaded (from welcome)
+  announcements: [], // notices the person has not seen yet (announce.js)
   stale: false,      // the server has newer files: reload at the next page change
 };
