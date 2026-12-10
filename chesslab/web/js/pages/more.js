@@ -33,6 +33,6 @@ export async function render(main, params, ctx) {
     h('div', { class: 'card list' },
       item('#/settings', 'settings', tr('Настройки'), tr('Доска, звук, помощь, аккаунт')),
       item(null, 'install', tr('Установить приложение'), tr('На главный экран, без адресной строки'), installHelp),
-      me && me.admin ? item('#/admin', 'shield', tr('Сервер'), tr('Нагрузка, боты сервера, регистрация')) : null,
+      me && me.admin ? item('#/admin', 'shield', tr('Сервер'), tr('Люди, сообщения, лента событий, нагрузка, боты')) : null,
       me ? item(null, 'logout', tr('Выйти'), null, logout) : null));
 }

@@ -34,6 +34,7 @@ from .hub import Conn, Hub
 from .lobby import Challenge, Seek, SeekPool, assign_colors
 from .puzzles import check_solution, next_expected, pick, puzzle_json, solution_moves
 from .tournaments import DEFAULT_ARENA_GAMES, TournamentDirector
+from .watch import Watch
 
 log = logging.getLogger("chesslab.server")
 
@@ -82,6 +83,7 @@ class ServerConfig:
     allow_registration: bool = True
     workers: int | None = None                # CPU slots for engine searches (default: cores - 1)
     bots_file: str | None = None              # server bots (default: bots.json next to the database)
+    trust_proxy: bool = False                 # behind a reverse proxy: take the client address from X-Forwarded-For
 
 
 def _clean_text(text, limit: int) -> str:
@@ -194,6 +196,7 @@ class ChessServer:
             self.review = ReviewSettings(spec, depth=5, movetime=400, multipv=1)
         self.analysis = AnalysisService(self.engines, self.review)
         self.tournaments = TournamentDirector(self)
+        self.watch = Watch(self)
 
         self.router = Router()
         self._register_routes()
@@ -396,21 +399,40 @@ class ChessServer:
         return Player(row["id"], row["username"], round(r["rating"]), r["rd"] > PROVISIONAL_RD,
                       bool(row["is_bot"]), row["title"], ref)
 
-    def _user_from_token(self, token: str | None):
+    def client_ip(self, req: Request) -> str:
+        """The address of the person: the peer, or, behind our own reverse proxy, what the proxy saw."""
+        if self.config.trust_proxy:
+            forwarded = req.header("x-forwarded-for")
+            if forwarded:
+                return forwarded.split(",")[-1].strip()[:64] or req.remote
+            real = req.header("x-real-ip")
+            if real:
+                return real.strip()[:64]
+        return req.remote
+
+    def _user_from_token(self, token: str | None, ip: str | None = None, ua: str | None = None):
         if not token:
             return None
         row = self.db.user_for_token(auth.token_hash(token))
         if row is not None:
-            self.db.touch_token(row["token_id"])
+            # Writing on every request would be a lot for a small server: refresh at most every 20 seconds,
+            # or at once when the same session shows up from another address.
+            now = time.time()
+            moved = ip is not None and row["token_last_ip"] not in (None, ip)
+            if moved:
+                self.watch.record("ip_change", row, ip, ua, data={"from": row["token_last_ip"]})
+            if moved or not row["token_last_used"] or now - row["token_last_used"] > 20:
+                self.db.touch_token(row["token_id"], row["id"], ip, (ua or "")[:300] or None)
         return row
 
     def request_user(self, req: Request):
+        ip, ua = self.client_ip(req), req.header("user-agent")
         authz = req.header("authorization")
         if authz.lower().startswith("bearer "):
-            return self._user_from_token(authz[7:].strip()), "token"
+            return self._user_from_token(authz[7:].strip(), ip, ua), "token"
         token = req.cookies.get(SESSION_COOKIE)
         if token:
-            return self._user_from_token(token), "cookie"
+            return self._user_from_token(token, ip, ua), "cookie"
         return None, None
 
     def _same_origin(self, req: Request) -> bool:
@@ -482,6 +504,7 @@ class ChessServer:
         r.add("POST", "/api/admin/bots/{name}/check", self.http_admin_bot_check)
         r.add("POST", "/api/admin/settings", self.http_admin_settings)
         r.add("POST", "/api/admin/users/{name}", self.http_admin_user)
+        self.watch.register(r)
 
     @staticmethod
     async def _redirect(location: str) -> Response:
@@ -514,9 +537,12 @@ class ChessServer:
             raise HttpError(429, "слишком много попыток, подождите минуту", "rate_limited")
         attempts.append(now)
 
-    def _session_response(self, user, status: int = 200) -> Response:
+    def _session_response(self, user, req: Request, status: int = 200) -> Response:
         token = auth.new_token()
-        self.db.add_token(auth.token_hash(token), user["id"], "session", expires_at=time.time() + SESSION_TTL)
+        ip, ua = self.client_ip(req), req.header("user-agent")[:300]
+        self.db.add_token(auth.token_hash(token), user["id"], "session", expires_at=time.time() + SESSION_TTL,
+                          ip=ip, ua=ua)
+        self.db.update_user(user["id"], last_seen=time.time(), last_ip=ip, last_ua=ua or None)
         resp = Response.json({"user": self.user_json(user, ratings=True, me=True), "token": token}, status)
         resp.set_cookie(SESSION_COOKIE, token, max_age=SESSION_TTL, secure=self.config.secure_cookies)
         return resp
@@ -529,7 +555,7 @@ class ChessServer:
             raise HttpError(403, "регистрация закрыта", "registration_closed")
         if not self._same_origin(req):
             raise HttpError(403, "cross-origin request", "forbidden")
-        self._rate_limit_login(req.remote)
+        self._rate_limit_login(self.client_ip(req))
         body = req.json()
         username, password = body.get("username"), body.get("password")
         error = auth.validate_username(username) or auth.validate_password(password)
@@ -543,23 +569,33 @@ class ChessServer:
             user_id = self.db.create_user(username, password_hash, is_admin=self.db.count_admins() == 0)
         except Exception:  # noqa: BLE001 - unique race
             raise HttpError(409, "это имя уже занято", "name_taken") from None
-        return self._session_response(self.db.get_user(user_id), 201)
+        created = self.db.get_user(user_id)
+        self.watch.record("register", created, self.client_ip(req), req.header("user-agent"))
+        return self._session_response(created, req, 201)
 
     async def http_login(self, req: Request) -> Response:
         if not self._same_origin(req):
             raise HttpError(403, "cross-origin request", "forbidden")
-        self._rate_limit_login(req.remote)
+        ip, ua = self.client_ip(req), req.header("user-agent")
+        self._rate_limit_login(ip)
         body = req.json()
-        user = self.db.get_user_by_name(str(body.get("username", "")))
+        typed = str(body.get("username", ""))
+        user = self.db.get_user_by_name(typed)
         ok = user is not None and not user["disabled"] and await asyncio.to_thread(
             auth.verify_password, str(body.get("password", "")), user["password_hash"])
         if not ok:
+            reason = "no_user" if user is None else "banned" if user["disabled"] else "password"
+            self.watch.record("login_failed", user, ip, ua, username=typed[:60], data={"reason": reason})
             raise HttpError(401, "неверное имя или пароль", "bad_credentials")
-        return self._session_response(user)
+        self.watch.record("login", user, ip, ua)
+        return self._session_response(user, req)
 
     async def http_logout(self, req: Request) -> Response:
         token = req.cookies.get(SESSION_COOKIE)
         if token:
+            user = self.db.user_for_token(auth.token_hash(token))
+            if user is not None:
+                self.watch.record("logout", user, self.client_ip(req), req.header("user-agent"))
             self.db.delete_token_hash(auth.token_hash(token))
         resp = Response.json({"ok": True})
         resp.set_cookie(SESSION_COOKIE, "", max_age=0, secure=self.config.secure_cookies)
@@ -811,13 +847,16 @@ class ChessServer:
         user = self._require_user(req)
         name = _clean_text(req.json().get("name", ""), 60) or "token"
         token = auth.new_token()
-        token_id = self.db.add_token(auth.token_hash(token), user["id"], "api", name)
+        ip, ua = self.client_ip(req), req.header("user-agent")[:300]
+        token_id = self.db.add_token(auth.token_hash(token), user["id"], "api", name, ip=ip, ua=ua)
+        self.watch.record("token_create", user, ip, ua, data={"name": name})
         return Response.json({"id": token_id, "name": name, "token": token}, 201)
 
     async def http_delete_token(self, req: Request) -> Response:
         user = self._require_user(req)
         if not self.db.delete_token(user["id"], _int(req.params["id"], -1, -1, 1 << 62)):
             raise HttpError(404, "токен не найден", "not_found")
+        self.watch.record("token_delete", user, self.client_ip(req), req.header("user-agent"))
         return Response.json({"ok": True})
 
     async def http_upgrade_bot(self, req: Request) -> Response:
@@ -827,12 +866,17 @@ class ChessServer:
         if self.db.count_user_games(user["id"]) > 0:
             raise HttpError(400, "в бота можно превратить только аккаунт без сыгранных партий", "has_games")
         self.db.update_user(user["id"], is_bot=1, title="BOT")
+        self.watch.record("bot_upgrade", user, self.client_ip(req), req.header("user-agent"))
         return Response.json({"ok": True})
 
     async def http_update_profile(self, req: Request) -> Response:
         user = self._require_user(req)
         body = req.json()
-        self.db.update_user(user["id"], bio=_clean_text(body.get("bio", ""), 400))
+        bio = _clean_text(body.get("bio", ""), 400)
+        if bio != user["bio"]:
+            self.watch.record("profile", user, self.client_ip(req), req.header("user-agent"),
+                              data={"bio": bio, "was": user["bio"]})
+        self.db.update_user(user["id"], bio=bio)
         return Response.json({"user": self.user_json(self.db.get_user(user["id"]), ratings=True)})
 
     # -- puzzles
@@ -1104,7 +1148,17 @@ class ChessServer:
             fields["is_admin"] = int(bool(body["admin"]))
         if "disabled" in body:
             fields["disabled"] = int(bool(body["disabled"]))
+            fields["disabled_reason"] = _clean_text(body.get("reason", ""), 300) or None if body["disabled"] else None
+            fields["disabled_at"] = time.time() if body["disabled"] else None
         self.db.update_user(row["id"], **fields)
+        for field_name, action in (("is_admin", "admin"), ("disabled", "ban")):
+            if field_name in fields and fields[field_name] != row[field_name]:
+                on = bool(fields[field_name])
+                action = {"admin": "make_admin" if on else "remove_admin", "ban": "ban" if on else "unban"}[action]
+                detail = {"reason": fields.get("disabled_reason")} if action == "ban" else None
+                self.watch.audit(admin, action, row["username"], detail)
+                self.watch.record(action, user_id=row["id"], username=row["username"],
+                                  data={"by": admin["username"], **(detail or {})})
         if fields.get("disabled"):
             self.db.delete_user_tokens(row["id"])
             for conn in list(self.hub.users.get(row["id"], ())):
@@ -1120,8 +1174,10 @@ class ChessServer:
         user, via = self.request_user(req)
         if via == "cookie" and not self._same_origin(req):
             user = None  # cross-site WebSocket hijacking protection
-        conn = Conn(ws, req.remote, user)
+        conn = Conn(ws, self.client_ip(req), user, req.header("user-agent")[:300])
         self.hub.add(conn)
+        if user is not None:
+            self.watch.connected(user, conn.ip, conn.ua)
         await self._welcome(conn)
         pinger = asyncio.create_task(self._pinger(ws))
         try:
@@ -1135,6 +1191,8 @@ class ChessServer:
             await self._stop_conn_analysis(conn)
             uid = conn.user_id
             self.hub.remove(conn)
+            if uid is not None:
+                self.db.update_user(uid, last_seen=time.time())
             if uid is not None and not self.hub.is_online(uid):
                 if self.seeks.remove_user(uid):
                     self._lobby_dirty = True
@@ -1189,6 +1247,7 @@ class ChessServer:
             handler = self._handlers.get(msg.get("t"))
             if handler is None:
                 raise GameError("unknown_type", f"unknown message type {msg.get('t')!r}")
+            conn.last_active = time.time()
             reply = await handler(conn, msg)
             if reply is None and ref is not None:
                 reply = {"t": "ack"}   # every request that carries an id gets an answer
@@ -1214,10 +1273,11 @@ class ChessServer:
     async def ws_hello(self, conn: Conn, msg: dict):
         token = msg.get("token")
         if token:
-            user = self._user_from_token(str(token))
+            user = self._user_from_token(str(token), conn.ip, conn.ua)
             if user is None:
                 raise GameError("bad_token", "неверный токен")
             self.hub.set_user(conn, user)
+            self.watch.connected(user, conn.ip, conn.ua)
         await self._welcome(conn)
         return None
 

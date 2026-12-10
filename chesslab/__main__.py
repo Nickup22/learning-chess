@@ -30,7 +30,7 @@ def cmd_serve(args) -> None:
     config = ServerConfig(host=args.host, port=args.port, db_path=args.db, stockfish=stockfish,
                           extra_bots=extra, builtin_bots=not args.no_builtin_bots,
                           analysis_depth=args.analysis_depth, secure_cookies=args.secure_cookies,
-                          public_url=args.public_url, allow_registration=not args.closed, workers=args.workers,
+                          public_url=args.public_url, allow_registration=not args.closed, trust_proxy=args.trust_proxy, workers=args.workers,
                           bots_file=args.bots)
     try:
         asyncio.run(run_server(config))
@@ -140,6 +140,8 @@ def main(argv=None) -> None:
     p.add_argument("--secure-cookies", action="store_true", help="set when served over HTTPS")
     p.add_argument("--public-url", default="", help="external URL, used in PGN Site tags")
     p.add_argument("--closed", action="store_true", help="disable registration")
+    p.add_argument("--trust-proxy", action="store_true",
+                   help="behind a reverse proxy (nginx, Caddy): take client addresses from X-Forwarded-For")
     p.set_defaults(func=cmd_serve)
 
     p = sub.add_parser("engine", help="built-in UCI engine")

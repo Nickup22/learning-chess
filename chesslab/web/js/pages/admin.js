@@ -4,6 +4,7 @@ import { icon } from '../icons.js';
 import { api } from '../net.js';
 import { app } from '../state.js';
 import { avatar, confirmSheet, empty, fill, h, segmented, sheet, spinner, toast, toggle } from '../ui.js';
+import { adminTabs } from './admin-common.js';
 import { renderServerBots } from './admin-bots.js';
 import { tr } from '../i18n.js';
 
@@ -115,7 +116,7 @@ export async function render(main, params, ctx) {
   }
 
   status = await api('GET', '/api/admin/status');
-  fill(main, h('div', { class: 'stack' }, statsBox, queueBox, botsBox, controls));
+  fill(main, adminTabs(), h('div', { class: 'stack' }, statsBox, queueBox, botsBox, controls));
   renderStatus();
   renderControls();
   renderServerBots(botsBox);

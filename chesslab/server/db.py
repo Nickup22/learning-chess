@@ -187,6 +187,51 @@ MIGRATIONS = [
     );
     CREATE INDEX tournaments_status ON tournaments(status, created_at);
     """,
+    # 4: what administrators can see: an event log (sign-ins, addresses, profile changes), where and on what
+    #    each session was used, notes about users and an audit log of what administrators themselves did
+    """
+    CREATE TABLE events (
+        id INTEGER PRIMARY KEY,
+        ts REAL NOT NULL,
+        user_id INTEGER,
+        username TEXT,
+        kind TEXT NOT NULL,
+        ip TEXT,
+        ua TEXT,
+        data TEXT
+    );
+    CREATE INDEX events_user ON events(user_id, id);
+    CREATE INDEX events_kind ON events(kind, id);
+    CREATE INDEX events_ip ON events(ip, id);
+    CREATE INDEX chat_user ON chat(user_id, id);
+    ALTER TABLE tokens ADD COLUMN ip TEXT;
+    ALTER TABLE tokens ADD COLUMN ua TEXT;
+    ALTER TABLE tokens ADD COLUMN last_ip TEXT;
+    ALTER TABLE tokens ADD COLUMN last_ua TEXT;
+    ALTER TABLE users ADD COLUMN last_ip TEXT;
+    ALTER TABLE users ADD COLUMN last_ua TEXT;
+    ALTER TABLE users ADD COLUMN disabled_reason TEXT;
+    ALTER TABLE users ADD COLUMN disabled_at REAL;
+    CREATE TABLE notes (
+        id INTEGER PRIMARY KEY,
+        user_id INTEGER NOT NULL,
+        admin_id INTEGER,
+        admin_name TEXT NOT NULL,
+        text TEXT NOT NULL,
+        ts REAL NOT NULL
+    );
+    CREATE INDEX notes_user ON notes(user_id, id);
+    CREATE TABLE audit (
+        id INTEGER PRIMARY KEY,
+        ts REAL NOT NULL,
+        admin_id INTEGER,
+        admin_name TEXT NOT NULL,
+        action TEXT NOT NULL,
+        target TEXT,
+        data TEXT
+    );
+    CREATE INDEX audit_id ON audit(id);
+    """,
 ]
 
 
@@ -242,7 +287,8 @@ class Database:
         return self._one("SELECT * FROM users WHERE username = ?", (username,))
 
     def update_user(self, user_id: int, **fields) -> None:
-        allowed = {"password_hash", "last_seen", "is_bot", "builtin", "title", "bio", "disabled", "is_admin"}
+        allowed = {"password_hash", "last_seen", "is_bot", "builtin", "title", "bio", "disabled", "is_admin",
+                   "disabled_reason", "disabled_at", "last_ip", "last_ua"}
         keys = [k for k in fields if k in allowed]
         if keys:
             self.conn.execute(f"UPDATE users SET {', '.join(k + ' = ?' for k in keys)} WHERE id = ?",
@@ -359,15 +405,18 @@ class Database:
 
     # -- tokens --------------------------------------------------------------------
 
-    def add_token(self, token_hash: str, user_id: int, kind: str, name: str = "", expires_at: float | None = None) -> int:
+    def add_token(self, token_hash: str, user_id: int, kind: str, name: str = "", expires_at: float | None = None,
+                  ip: str | None = None, ua: str | None = None) -> int:
         cur = self.conn.execute(
-            "INSERT INTO tokens (token_hash, user_id, kind, name, created_at, expires_at) VALUES (?,?,?,?,?,?)",
-            (token_hash, user_id, kind, name, time.time(), expires_at))
+            "INSERT INTO tokens (token_hash, user_id, kind, name, created_at, expires_at, ip, ua, last_ip, last_ua) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (token_hash, user_id, kind, name, time.time(), expires_at, ip, ua, ip, ua))
         return cur.lastrowid
 
     def user_for_token(self, token_hash: str):
         row = self._one(
-            """SELECT u.*, t.id AS token_id, t.kind AS token_kind, t.expires_at AS token_expires
+            """SELECT u.*, t.id AS token_id, t.kind AS token_kind, t.expires_at AS token_expires,
+                      t.last_used AS token_last_used, t.last_ip AS token_last_ip
                FROM tokens t JOIN users u ON u.id = t.user_id WHERE t.token_hash = ?""", (token_hash,))
         if row is None or row["disabled"]:
             return None
@@ -376,8 +425,14 @@ class Database:
             return None
         return row
 
-    def touch_token(self, token_id: int) -> None:
-        self.conn.execute("UPDATE tokens SET last_used = ? WHERE id = ?", (time.time(), token_id))
+    def touch_token(self, token_id: int, user_id: int | None = None, ip: str | None = None,
+                    ua: str | None = None) -> None:
+        now = time.time()
+        self.conn.execute("UPDATE tokens SET last_used = ?, last_ip = COALESCE(?, last_ip), "
+                          "last_ua = COALESCE(?, last_ua) WHERE id = ?", (now, ip, ua, token_id))
+        if user_id is not None:
+            self.conn.execute("UPDATE users SET last_seen = ?, last_ip = COALESCE(?, last_ip), "
+                              "last_ua = COALESCE(?, last_ua) WHERE id = ?", (now, ip, ua, user_id))
 
     def delete_token_hash(self, token_hash: str) -> None:
         self.conn.execute("DELETE FROM tokens WHERE token_hash = ?", (token_hash,))
@@ -510,6 +565,213 @@ class Database:
     def update_puzzle_rating(self, puzzle_id: int, glicko: Glicko) -> None:
         self.conn.execute("UPDATE puzzles SET rating = ?, rd = ?, vol = ?, plays = plays + 1 WHERE id = ?",
                           (glicko.rating, glicko.rd, glicko.vol, puzzle_id))
+
+    # -- what administrators see: events, addresses, messages, notes, audit -------------------
+
+    def add_event(self, kind: str, user_id: int | None = None, username: str | None = None, ip: str | None = None,
+                  ua: str | None = None, data: dict | None = None) -> int:
+        return self.conn.execute(
+            "INSERT INTO events (ts, user_id, username, kind, ip, ua, data) VALUES (?,?,?,?,?,?,?)",
+            (time.time(), user_id, username, kind, ip, (ua or "")[:300] or None,
+             json.dumps(data, ensure_ascii=False, separators=(",", ":")) if data else None)).lastrowid
+
+    def events(self, user_id: int | None = None, kinds=None, ip: str | None = None, before: int | None = None,
+               since: float | None = None, limit: int = 100, before_ts: float | None = None):
+        sql, args = "SELECT * FROM events WHERE 1=1", []
+        if user_id is not None:
+            sql += " AND user_id = ?"
+            args.append(user_id)
+        if kinds:
+            sql += f" AND kind IN ({', '.join('?' for _ in kinds)})"
+            args += list(kinds)
+        if ip:
+            sql += " AND ip = ?"
+            args.append(ip)
+        if before:
+            sql += " AND id < ?"
+            args.append(before)
+        if since:
+            sql += " AND ts > ?"
+            args.append(since)
+        if before_ts:
+            sql += " AND ts < ?"
+            args.append(before_ts)
+        return self._all(sql + " ORDER BY id DESC LIMIT ?", args + [limit])
+
+    def user_addresses(self, user_id: int):
+        """Every address the account was seen from: first and last time and how often."""
+        return self._all(
+            """SELECT ip, COUNT(*) AS n, MIN(ts) AS first, MAX(ts) AS last FROM events
+               WHERE user_id = ? AND ip IS NOT NULL AND kind != 'login_failed' GROUP BY ip ORDER BY last DESC""",
+            (user_id,))
+
+    def accounts_on_addresses(self, user_id: int, ips: list[str]):
+        """Other accounts seen from any of these addresses."""
+        if not ips:
+            return []
+        marks = ", ".join("?" for _ in ips)
+        return self._all(
+            f"""SELECT u.id, u.username, u.disabled, u.last_seen, GROUP_CONCAT(DISTINCT e.ip) AS ips, COUNT(*) AS n
+                FROM events e JOIN users u ON u.id = e.user_id
+                WHERE e.ip IN ({marks}) AND e.user_id != ? AND e.kind != 'login_failed' AND u.is_bot = 0
+                GROUP BY u.id ORDER BY MAX(e.ts) DESC LIMIT 50""", list(ips) + [user_id])
+
+    def accounts_on_address(self, ip: str):
+        return self._all(
+            """SELECT u.id, u.username, u.disabled, u.last_seen, COUNT(*) AS n, MIN(e.ts) AS first, MAX(e.ts) AS last
+               FROM events e JOIN users u ON u.id = e.user_id WHERE e.ip = ? AND u.is_bot = 0
+               GROUP BY u.id ORDER BY last DESC LIMIT 100""", (ip,))
+
+    def user_sessions(self, user_id: int):
+        return self._all("SELECT id, kind, name, created_at, expires_at, last_used, ip, ua, last_ip, last_ua "
+                         "FROM tokens WHERE user_id = ? ORDER BY COALESCE(last_used, created_at) DESC", (user_id,))
+
+    def user_stats(self, user_id: int) -> dict:
+        row = self._one(
+            """SELECT
+                 (SELECT COUNT(*) FROM games WHERE (white_id = ?1 OR black_id = ?1) AND source = 'live') AS games,
+                 (SELECT COUNT(*) FROM games WHERE (white_id = ?1 OR black_id = ?1) AND source = 'live'
+                    AND status = 'started') AS live,
+                 (SELECT COUNT(*) FROM games WHERE owner_id = ?1 AND source != 'live') AS imported,
+                 (SELECT COUNT(*) FROM chat WHERE user_id = ?1 AND room NOT LIKE 'dm:%') AS public_messages,
+                 (SELECT COUNT(*) FROM chat WHERE user_id = ?1 AND room LIKE 'dm:%') AS private_messages,
+                 (SELECT COUNT(*) FROM puzzle_attempts WHERE user_id = ?1) AS puzzles,
+                 (SELECT COUNT(*) FROM events WHERE user_id = ?1 AND kind = 'login') AS logins,
+                 (SELECT COUNT(*) FROM events WHERE user_id = ?1 AND kind = 'login_failed') AS failed_logins""",
+            (user_id,))
+        return dict(row)
+
+    def admin_user_list(self, q: str = "", flt: str = "all", sort: str = "seen", bots: bool = False,
+                        limit: int = 50, offset: int = 0, online_ids=()):
+        where, args = ["1=1"], []
+        where.append("u.is_bot = ?")
+        args.append(int(bots))
+        if q:
+            like = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+            where.append("(u.username LIKE ? ESCAPE '\\' OR u.last_ip LIKE ? ESCAPE '\\' OR u.id IN "
+                         "(SELECT user_id FROM events WHERE ip LIKE ? ESCAPE '\\'))")
+            args += [like, like, like]
+        if flt == "banned":
+            where.append("u.disabled = 1")
+        elif flt == "admins":
+            where.append("u.is_admin = 1")
+        elif flt == "new":
+            where.append("u.created_at > ?")
+            args.append(time.time() - 86400)
+        elif flt == "online":
+            ids = list(online_ids)
+            where.append(f"u.id IN ({', '.join('?' for _ in ids) or 'NULL'})")
+            args += ids
+        order = {"seen": "COALESCE(u.last_seen, 0) DESC", "created": "u.created_at DESC",
+                 "games": "games DESC", "messages": "messages DESC", "ips": "ips DESC"}.get(sort, "u.id DESC")
+        total = self._one(f"SELECT COUNT(*) FROM users u WHERE {' AND '.join(where)}", args)[0]
+        rows = self._all(
+            f"""SELECT u.*,
+                  (SELECT COUNT(*) FROM games g WHERE (g.white_id = u.id OR g.black_id = u.id) AND g.source = 'live')
+                    AS games,
+                  (SELECT COUNT(*) FROM chat c WHERE c.user_id = u.id) AS messages,
+                  (SELECT COUNT(DISTINCT e.ip) FROM events e WHERE e.user_id = u.id AND e.ip IS NOT NULL
+                    AND e.kind != 'login_failed') AS ips
+                FROM users u WHERE {' AND '.join(where)} ORDER BY {order}, u.id DESC LIMIT ? OFFSET ?""",
+            args + [limit, offset])
+        return total, rows
+
+    def user_chat(self, user_id: int, private: bool | None = None, before: int | None = None, limit: int = 100):
+        sql, args = "SELECT * FROM chat WHERE user_id = ?", [user_id]
+        if private is True:
+            sql += " AND room LIKE 'dm:%'"
+        elif private is False:
+            sql += " AND room NOT LIKE 'dm:%'"
+        if before:
+            sql += " AND id < ?"
+            args.append(before)
+        return self._all(sql + " ORDER BY id DESC LIMIT ?", args + [limit])
+
+    def user_threads(self, user_id: int):
+        """Private conversations of a user: room, message count, first and last message."""
+        return self._all(
+            """SELECT room, COUNT(*) AS n, MIN(ts) AS first, MAX(ts) AS last FROM chat
+               WHERE room LIKE 'dm:%' AND (room LIKE ? OR room LIKE ?) GROUP BY room ORDER BY last DESC""",
+            (f"dm:{user_id}:%", f"dm:%:{user_id}"))
+
+    def chat_search(self, q: str = "", scope: str = "public", user_id: int | None = None, room: str | None = None,
+                    before: int | None = None, limit: int = 100, before_ts: float | None = None,
+                    since_ts: float | None = None):
+        where, args = ["1=1"], []
+        if scope == "public":
+            where.append("room NOT LIKE 'dm:%'")
+        elif scope == "private":
+            where.append("room LIKE 'dm:%'")
+        if q:
+            where.append("text LIKE ? ESCAPE '\\'")
+            args.append("%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%")
+        if user_id is not None:
+            where.append("user_id = ?")
+            args.append(user_id)
+        if room:
+            where.append("room = ?")
+            args.append(room)
+        if before:
+            where.append("id < ?")
+            args.append(before)
+        if before_ts:
+            where.append("ts < ?")
+            args.append(before_ts)
+        if since_ts:
+            where.append("ts > ?")
+            args.append(since_ts)
+        return self._all(f"SELECT * FROM chat WHERE {' AND '.join(where)} ORDER BY id DESC LIMIT ?", args + [limit])
+
+    def games_between(self, since: float | None, before: float | None, limit: int = 40):
+        """Live games whose start or end falls in the interval (newest first)."""
+        when = "COALESCE(ended_at, created_at)"
+        sql, args = f"SELECT * FROM games WHERE source = 'live' AND status != 'aborted'", []
+        if since:
+            sql += f" AND {when} > ?"
+            args.append(since)
+        if before:
+            sql += f" AND {when} < ?"
+            args.append(before)
+        return self._all(sql + f" ORDER BY {when} DESC LIMIT ?", args + [limit])
+
+    def games_of(self, user_id: int, limit: int = 60):
+        return self._all("SELECT * FROM games WHERE white_id = ?1 OR black_id = ?1 OR owner_id = ?1 "
+                         "ORDER BY created_at DESC LIMIT ?2", (user_id, limit))
+
+    def count_users(self) -> dict:
+        row = self._one(
+            """SELECT COUNT(*) AS total, SUM(disabled) AS banned, SUM(created_at > ?1) AS new_day,
+                      SUM(created_at > ?2) AS new_week, SUM(COALESCE(last_seen, 0) > ?1) AS active_day,
+                      SUM(is_admin) AS admins FROM users WHERE is_bot = 0""",
+            (time.time() - 86400, time.time() - 7 * 86400))
+        return {k: row[k] or 0 for k in row.keys()}
+
+    def add_note(self, user_id: int, admin_id: int, admin_name: str, text: str) -> int:
+        return self.conn.execute("INSERT INTO notes (user_id, admin_id, admin_name, text, ts) VALUES (?,?,?,?,?)",
+                                 (user_id, admin_id, admin_name, text, time.time())).lastrowid
+
+    def notes(self, user_id: int):
+        return self._all("SELECT * FROM notes WHERE user_id = ? ORDER BY id DESC", (user_id,))
+
+    def delete_note(self, user_id: int, note_id: int) -> bool:
+        return self.conn.execute("DELETE FROM notes WHERE id = ? AND user_id = ?", (note_id, user_id)).rowcount > 0
+
+    def add_audit(self, admin_id: int, admin_name: str, action: str, target: str | None = None,
+                  data: dict | None = None) -> int:
+        return self.conn.execute(
+            "INSERT INTO audit (ts, admin_id, admin_name, action, target, data) VALUES (?,?,?,?,?,?)",
+            (time.time(), admin_id, admin_name, action, target,
+             json.dumps(data, ensure_ascii=False, separators=(",", ":")) if data else None)).lastrowid
+
+    def audit(self, target: str | None = None, before: int | None = None, limit: int = 100):
+        sql, args = "SELECT * FROM audit WHERE 1=1", []
+        if target:
+            sql += " AND target = ?"
+            args.append(target)
+        if before:
+            sql += " AND id < ?"
+            args.append(before)
+        return self._all(sql + " ORDER BY id DESC LIMIT ?", args + [limit])
 
 
 class _Transaction:
