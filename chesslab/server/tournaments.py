@@ -309,7 +309,7 @@ class TournamentDirector:
     async def create(self, owner, name, kind, tc_value, rated, rounds, concurrency, openings) -> Tournament:
         if kind not in KINDS:
             raise GameError("bad_request", "вид турнира: roundrobin, gauntlet или swiss")
-        if not owner["is_admin"]:
+        if not self.server.is_admin(owner):
             mine = sum(1 for t in self.tournaments.values() if t.owner_id == owner["id"])
             if mine >= MAX_TOURNAMENTS_PER_USER:
                 raise GameError("too_many_tournaments",
@@ -329,7 +329,7 @@ class TournamentDirector:
         return t
 
     def _can_manage(self, t: Tournament, user) -> bool:
-        return user is not None and (user["id"] == t.owner_id or bool(user["is_admin"]))
+        return user is not None and (user["id"] == t.owner_id or self.server.is_admin(user))
 
     async def join(self, t: Tournament, actor, bot_row, profile_id=None) -> dict:
         """A bot joins by itself; hosted bots (and bots of the server) are added by the organiser."""

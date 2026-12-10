@@ -54,7 +54,8 @@ API-токен создаётся в настройках профиля или 
 `bad_time_control`, `bad_fen`, `bad_room`, `empty`, `bot_busy`, `bot_forbidden`, `rating_range`,
 `game_in_progress`, `bad_profile`, `bad_profiles`, `bot_only`, `takeback_rated`, `no_offer`, `no_assists`,
 `in_check`, `engine_error`, `closed`, `forbidden`, `full`, `already`, `too_big`, `too_small`,
-`too_many_challenges` (не больше 10 открытых вызовов), `too_many_tournaments`, `internal`.
+`too_many_challenges` (не больше 10 открытых вызовов), `too_many_tournaments`, `admin_session_required`,
+`internal`.
 
 Ограничения: не больше 60 сообщений за 10 секунд на соединение. Ходы (`move`) в этот лимит не входят,
 потому что их и так ограничивает очерёдность. Для них действует только общий предел в 1000 сообщений
@@ -311,7 +312,7 @@ ws.onmessage = ({ data }) => {
 | `POST /api/tournaments` | `{"name"?, "kind", "tc", "rounds", "concurrency", "openings"?, "rated"?}` → турнир |
 | `GET /api/tournaments/{id}` · `GET /api/tournaments/{id}/pgn` | Турнир с таблицей и парами; все партии в PGN |
 | `POST /api/tournaments/{id}/join · leave · start · cancel` | Участие (`{"bot"?, "profile"?}`) и управление (организатор или администратор) |
-| `GET /api/admin/status` · `POST /api/admin/settings` | Администратору: нагрузка, очередь движков, `{"registration", "workers", "arenaGames"}` |
+| `GET /api/admin/status` · `POST /api/admin/settings` | Администратору (только после входа на сайте: с API-токеном ответ `403 admin_session_required`, если сервер не запущен с `--admin-api-tokens`): нагрузка, очередь движков, `{"registration", "workers", "arenaGames"}` |
 | `POST /api/admin/users/{name}` | `{"admin"?, "disabled"?}` |
 | `GET /api/admin/bots` · `POST /api/admin/bots/reload` | Боты сервера и перечитывание `bots.json` |
 | `POST /api/admin/bots/{name}` · `POST /api/admin/bots/{name}/check` | Правки (`enabled`, `description`, `maxGames`, `profiles`, `reset`) и проверка движка. Команду запуска так не поменять |

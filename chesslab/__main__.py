@@ -31,7 +31,7 @@ def cmd_serve(args) -> None:
                           extra_bots=extra, builtin_bots=not args.no_builtin_bots,
                           analysis_depth=args.analysis_depth, secure_cookies=args.secure_cookies,
                           public_url=args.public_url, allow_registration=not args.closed, trust_proxy=args.trust_proxy, workers=args.workers,
-                          bots_file=args.bots)
+                          bots_file=args.bots, admin_api_tokens=args.admin_api_tokens)
     try:
         asyncio.run(run_server(config))
     except KeyboardInterrupt:
@@ -122,7 +122,7 @@ def join_token_arg(argv: list[str]) -> list[str]:
     return argv
 
 
-def main(argv=None) -> None:
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="chesslab", description="ChessLab: chess platform and engine lab")
     parser.add_argument("-v", "--verbose", action="store_true", help="debug logging")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -142,6 +142,8 @@ def main(argv=None) -> None:
     p.add_argument("--closed", action="store_true", help="disable registration")
     p.add_argument("--trust-proxy", action="store_true",
                    help="behind a reverse proxy (nginx, Caddy): take client addresses from X-Forwarded-For")
+    p.add_argument("--admin-api-tokens", action="store_true",
+                   help="let API tokens use admin endpoints (by default only a sign-in on the site does)")
     p.set_defaults(func=cmd_serve)
 
     p = sub.add_parser("engine", help="built-in UCI engine")
@@ -194,6 +196,11 @@ def main(argv=None) -> None:
     p.add_argument("-o", "--output")
     p.set_defaults(func=cmd_pgn)
 
+    return parser
+
+
+def main(argv=None) -> None:
+    parser = build_parser()
     args = parser.parse_args(join_token_arg(sys.argv[1:] if argv is None else argv))
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
