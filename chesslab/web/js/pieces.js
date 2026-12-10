@@ -6,13 +6,14 @@ import { geoSVG } from './piecesets/geo.js';
 import { pixelSVG } from './piecesets/pixel.js';
 import { softSVG } from './piecesets/soft.js';
 import { settings } from './state.js';
+import { tr } from './i18n.js';
 
 export const PIECE_SETS = {
-  soft: { name: 'Фирменные', svg: softSVG },
-  chunky: { name: 'Пухлые', svg: chunkySVG },
-  classic: { name: 'Классика', svg: classicSVG },
-  geo: { name: 'Геометрия', svg: geoSVG },
-  pixel: { name: 'Пиксели', svg: pixelSVG },
+  soft: { name: tr('Фирменные'), svg: softSVG },
+  chunky: { name: tr('Пухлые'), svg: chunkySVG },
+  classic: { name: tr('Классика'), svg: classicSVG },
+  geo: { name: tr('Геометрия'), svg: geoSVG },
+  pixel: { name: tr('Пиксели'), svg: pixelSVG },
 };
 
 export function pieceSet() {

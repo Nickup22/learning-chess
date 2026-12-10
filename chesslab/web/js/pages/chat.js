@@ -3,11 +3,12 @@
 import { icon } from '../icons.js';
 import { app } from '../state.js';
 import { h, timeAgo, toast } from '../ui.js';
+import { tr } from '../i18n.js';
 
 export async function render(main, params, ctx) {
-  ctx.title('Общий чат', { back: true });
+  ctx.title(tr('Общий чат'), { back: true });
   const lines = h('div', { class: 'dm-lines' });
-  const input = h('input', { type: 'text', placeholder: app.me ? 'Сообщение' : 'Войдите, чтобы писать', maxlength: '400', disabled: !app.me });
+  const input = h('input', { type: 'text', placeholder: app.me ? tr('Сообщение') : tr('Войдите, чтобы писать'), maxlength: '400', disabled: !app.me });
   const add = (m) => {
     lines.append(h('div', { class: 'bubble' + (app.me && m.user === app.me.name ? ' mine' : '') },
       h('a', { href: `#/@/${encodeURIComponent(m.user)}`, style: { fontWeight: '900', marginRight: '6px' } }, m.user), m.text, h('small', {}, timeAgo(m.ts))));

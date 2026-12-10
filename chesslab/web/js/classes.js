@@ -1,3 +1,4 @@
+import { tr } from './i18n.js';
 // Move classifications (same meaning and colors as chess.com's game review, our own badges).
 
 const T = (glyph) => `<text x="12" y="16.3" text-anchor="middle" font-size="12.5" font-weight="900" ` +
@@ -18,17 +19,17 @@ const GLYPHS = {
 };
 
 export const CLASSES = {
-  brilliant: { name: 'Бриллиантовый ход', short: 'Бриллиант', color: '#1fb8a6', nag: '!!' },
-  great: { name: 'Сильный ход', short: 'Сильный', color: '#5b8bd1', nag: '!' },
-  best: { name: 'Лучший ход', short: 'Лучший', color: '#76b33d', nag: '' },
-  excellent: { name: 'Отличный ход', short: 'Отличный', color: '#93be55', nag: '' },
-  good: { name: 'Хороший ход', short: 'Хороший', color: '#8fae84', nag: '' },
-  book: { name: 'Книжный ход', short: 'Книжный', color: '#b08d64', nag: '' },
-  forced: { name: 'Вынужденный ход', short: 'Вынужденный', color: '#98a1aa', nag: '' },
-  inaccuracy: { name: 'Неточность', short: 'Неточность', color: '#efbd34', nag: '?!' },
-  mistake: { name: 'Ошибка', short: 'Ошибка', color: '#f2973a', nag: '?' },
-  miss: { name: 'Упущение', short: 'Упущение', color: '#ee6b5b', nag: '' },
-  blunder: { name: 'Зевок', short: 'Зевок', color: '#e0402e', nag: '??' },
+  brilliant: { name: tr('Бриллиантовый ход'), short: tr('Бриллиант'), color: '#1fb8a6', nag: '!!' },
+  great: { name: tr('Сильный ход'), short: tr('Сильный'), color: '#5b8bd1', nag: '!' },
+  best: { name: tr('Лучший ход'), short: tr('Лучший'), color: '#76b33d', nag: '' },
+  excellent: { name: tr('Отличный ход'), short: tr('Отличный'), color: '#93be55', nag: '' },
+  good: { name: tr('Хороший ход'), short: tr('Хороший'), color: '#8fae84', nag: '' },
+  book: { name: tr('Книжный ход'), short: tr('Книжный'), color: '#b08d64', nag: '' },
+  forced: { name: tr('Вынужденный ход'), short: tr('Вынужденный'), color: '#98a1aa', nag: '' },
+  inaccuracy: { name: tr('Неточность'), short: tr('Неточность'), color: '#efbd34', nag: '?!' },
+  mistake: { name: tr('Ошибка'), short: tr('Ошибка'), color: '#f2973a', nag: '?' },
+  miss: { name: tr('Упущение'), short: tr('Упущение'), color: '#ee6b5b', nag: '' },
+  blunder: { name: tr('Зевок'), short: tr('Зевок'), color: '#e0402e', nag: '??' },
 };
 
 export const CLASS_ORDER = ['brilliant', 'great', 'best', 'excellent', 'good', 'book', 'inaccuracy', 'mistake',
@@ -60,17 +61,17 @@ export function explain(cls, san, bestSan) {
   const meta = CLASSES[cls];
   if (!meta) return san;
   switch (cls) {
-    case 'brilliant': return `${san} — бриллиантовый ход: сильная жертва!`;
-    case 'great': return `${san} — сильный ход: единственный, который держит позицию.`;
-    case 'best': return `${san} — лучший ход.`;
-    case 'excellent': return `${san} — отличный ход.`;
-    case 'good': return `${san} — хороший ход.` + (bestSan ? ` Лучше было ${bestSan}.` : '');
-    case 'book': return `${san} — книжный ход.`;
-    case 'forced': return `${san} — вынужденный ход.`;
-    case 'inaccuracy': return `${san} — неточность.` + (bestSan ? ` Лучше было ${bestSan}.` : '');
-    case 'mistake': return `${san} — ошибка.` + (bestSan ? ` Лучше было ${bestSan}.` : '');
-    case 'miss': return `${san} — упущение: соперник ошибся, а шанс не использован.` + (bestSan ? ` Нужно было ${bestSan}.` : '');
-    case 'blunder': return `${san} — зевок.` + (bestSan ? ` Лучше было ${bestSan}.` : '');
+    case 'brilliant': return tr('{san} — бриллиантовый ход: сильная жертва!', { san });
+    case 'great': return tr('{san} — сильный ход: единственный, который держит позицию.', { san });
+    case 'best': return tr('{san} — лучший ход.', { san });
+    case 'excellent': return tr('{san} — отличный ход.', { san });
+    case 'good': return bestSan ? tr('{san} — хороший ход. Лучше было {bestSan}.', { san, bestSan }) : tr('{san} — хороший ход.', { san });
+    case 'book': return tr('{san} — книжный ход.', { san });
+    case 'forced': return tr('{san} — вынужденный ход.', { san });
+    case 'inaccuracy': return bestSan ? tr('{san} — неточность. Лучше было {bestSan}.', { san, bestSan }) : tr('{san} — неточность.', { san });
+    case 'mistake': return bestSan ? tr('{san} — ошибка. Лучше было {bestSan}.', { san, bestSan }) : tr('{san} — ошибка.', { san });
+    case 'miss': return bestSan ? tr('{san} — упущение: соперник ошибся, а шанс не использован. Нужно было {bestSan}.', { san, bestSan }) : tr('{san} — упущение: соперник ошибся, а шанс не использован.', { san });
+    case 'blunder': return bestSan ? tr('{san} — зевок. Лучше было {bestSan}.', { san, bestSan }) : tr('{san} — зевок.', { san });
     default: return san;
   }
 }

@@ -112,6 +112,11 @@ body.immersive .topbar { display: none; }
 }
 .icon-btn:hover { background: var(--surface); color: var(--text); }
 .icon-btn .icon { width: 24px; height: 24px; }
+.lang-btn {
+  height: 36px; min-width: 40px; padding: 0 8px; border: 0; border-radius: 10px; cursor: pointer;
+  background: var(--surface); color: var(--text-dim); font: inherit; font-size: .78rem; font-weight: 850; letter-spacing: .04em;
+}
+.lang-btn:hover { color: var(--text); }
 
 .conn-status {
   position: fixed; top: calc(10px + var(--safe-top)); left: 50%; transform: translateX(-50%); z-index: 90;

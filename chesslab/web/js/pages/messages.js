@@ -4,31 +4,32 @@ import { icon } from '../icons.js';
 import { api } from '../net.js';
 import { app } from '../state.js';
 import { avatar, empty, fill, h, spinner, timeAgo, toast } from '../ui.js';
+import { tr } from '../i18n.js';
 
 export async function render(main, [rawName], ctx) {
   if (!app.me) {
-    ctx.title('Сообщения', { back: true });
-    main.append(empty('mail', 'Нужен вход', 'Войдите, чтобы переписываться.', h('a', { class: 'btn btn-primary', href: '#/login' }, 'Войти')));
+    ctx.title(tr('Сообщения'), { back: true });
+    main.append(empty('mail', tr('Нужен вход'), tr('Войдите, чтобы переписываться.'), h('a', { class: 'btn btn-primary', href: '#/login' }, tr('Войти'))));
     return;
   }
   if (!rawName) {
-    ctx.title('Сообщения', { back: true });
+    ctx.title(tr('Сообщения'), { back: true });
     main.append(spinner());
     const partners = await api('GET', '/api/messages').catch(() => []);
-    const search = h('input', { type: 'search', placeholder: 'Написать игроку: имя' });
+    const search = h('input', { type: 'search', placeholder: tr('Написать игроку: имя') });
     search.addEventListener('keydown', (e) => { if (e.key === 'Enter' && search.value.trim()) location.hash = `#/messages/${encodeURIComponent(search.value.trim())}`; });
     fill(main, h('div', { class: 'stack' }, search,
       partners.length ? h('div', { class: 'card list' }, partners.map((p) => h('a', { class: 'list-item', href: `#/messages/${encodeURIComponent(p.name)}` },
         avatar(p.name, { size: 'small' }), h('div', { class: 'grow' }, h('div', { class: 'title' }, p.name), h('div', { class: 'sub' }, timeAgo(p.ts))),
         p.online ? h('span', { class: 'online-dot' }) : null, icon('next')))) :
-        empty('mail', 'Переписки пока нет', 'Напишите игроку из его профиля или введите имя выше.')));
+        empty('mail', tr('Переписки пока нет'), tr('Напишите игроку из его профиля или введите имя выше.'))));
     return;
   }
   const name = decodeURIComponent(rawName);
   ctx.title(name, { back: true });
   const room = `dm:${name}`;
   const lines = h('div', { class: 'dm-lines' });
-  const input = h('input', { type: 'text', placeholder: 'Сообщение', maxlength: '400' });
+  const input = h('input', { type: 'text', placeholder: tr('Сообщение'), maxlength: '400' });
   const add = (m) => {
     lines.append(h('div', { class: 'bubble' + (m.user === app.me.name ? ' mine' : '') }, m.text, h('small', {}, timeAgo(m.ts))));
     lines.scrollTop = lines.scrollHeight;

@@ -1,4 +1,4 @@
-// "Пухлые": stout, rounded pieces with a thick outline and a soft shine, made to read at a
+// "Chubby": stout, rounded pieces with a thick outline and a soft shine, made to read at a
 // glance on a small phone screen. They fill more of the square than the other sets.
 
 import { circle, vectorSVG } from './vector.js';

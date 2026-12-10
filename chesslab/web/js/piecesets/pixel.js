@@ -1,4 +1,4 @@
-// "Пиксели": 16×16 pixel art like an old console game. Each piece is a mask: '#' body,
+// "Pixel": 16×16 pixel art like an old console game. Each piece is a mask: '#' body,
 // 'o' an inner line, '.' empty. The outline, the shade on the right and the shine in the
 // top-left corners are worked out from the mask, so the masks stay easy to edit.
 

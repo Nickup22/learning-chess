@@ -1,3 +1,4 @@
+import { tr } from './i18n.js';
 // Shared client state: the signed-in user, the socket and the user's settings.
 
 const DEFAULTS = {
@@ -32,11 +33,11 @@ export const settings = {
 };
 
 export const BOARD_THEMES = {
-  forest: { name: 'Лес', light: '#ebe7d0', dark: '#78985a' },
-  wood: { name: 'Дерево', light: '#efd9b5', dark: '#b58863' },
-  sea: { name: 'Море', light: '#dfe8ee', dark: '#7c9db5' },
-  dusk: { name: 'Сумерки', light: '#d9d2e9', dark: '#8a79b0' },
-  stone: { name: 'Камень', light: '#d6d4cf', dark: '#8c8a85' },
+  forest: { name: tr('Лес'), light: '#ebe7d0', dark: '#78985a' },
+  wood: { name: tr('Дерево'), light: '#efd9b5', dark: '#b58863' },
+  sea: { name: tr('Море'), light: '#dfe8ee', dark: '#7c9db5' },
+  dusk: { name: tr('Сумерки'), light: '#d9d2e9', dark: '#8a79b0' },
+  stone: { name: tr('Камень'), light: '#d6d4cf', dark: '#8c8a85' },
 };
 
 export const app = {

@@ -7,11 +7,12 @@ import { api } from '../net.js';
 import { sound } from '../sound.js';
 import { app } from '../state.js';
 import { empty, fill, h, pageTop, segmented, spinner, toast } from '../ui.js';
+import { tr } from '../i18n.js';
 
 export async function render(main, [mode], ctx) {
   const mistakes = mode === 'mistakes';
   ctx.immersive(true);
-  ctx.title(mistakes ? 'Работа над ошибками' : 'Задачи', { back: true });
+  ctx.title(mistakes ? tr('Работа над ошибками') : tr('Задачи'), { back: true });
 
   let puzzle = null;
   let played = [];          // the player's moves
@@ -28,9 +29,9 @@ export async function render(main, [mode], ctx) {
   const holder = h('div', { class: 'board-holder' });
   const actions = h('div', { class: 'action-bar' });
   const info = h('div', { class: 'status-line' });
-  const top = pageTop(mistakes ? 'Работа над ошибками' : 'Задачи', [
-    h('button', { class: 'icon-btn', 'aria-label': 'Перевернуть', onclick: () => board.flip() }, icon('flip'))]);
-  const tabs = app.me ? segmented([['', 'Задачи'], ['mistakes', 'Мои ошибки']], mistakes ? 'mistakes' : '',
+  const top = pageTop(mistakes ? tr('Работа над ошибками') : tr('Задачи'), [
+    h('button', { class: 'icon-btn', 'aria-label': tr('Перевернуть'), onclick: () => board.flip() }, icon('flip'))]);
+  const tabs = app.me ? segmented([['', tr('Задачи')], ['mistakes', tr('Мои ошибки')]], mistakes ? 'mistakes' : '',
     (v) => { location.hash = v ? '#/puzzles/mistakes' : '#/puzzles'; }) : null;
   const boardArea = h('div', { class: 'game-board-wrap' }, holder);
   // Buttons first: the feedback banner changes height with its text, so it goes below them.
@@ -58,9 +59,9 @@ export async function render(main, [mode], ctx) {
 
   function renderInfo() {
     const bits = [];
-    if (puzzle && !mistakes) bits.push(h('span', { class: 'chip' }, `Задача ${puzzle.rating}`));
-    if (rating !== null && !mistakes) bits.push(h('span', { class: 'chip chip-accent' }, `Ваш рейтинг ${rating}`));
-    if (streak > 1) bits.push(h('span', { class: 'streak' }, `🔥 ${streak} подряд`));
+    if (puzzle && !mistakes) bits.push(h('span', { class: 'chip' }, tr('Задача {rating}', { rating: puzzle.rating })));
+    if (rating !== null && !mistakes) bits.push(h('span', { class: 'chip chip-accent' }, tr('Ваш рейтинг {rating}', { rating })));
+    if (streak > 1) bits.push(h('span', { class: 'streak' }, tr('🔥 {streak} подряд', { streak })));
     fill(info, bits);
   }
 
@@ -68,15 +69,15 @@ export async function render(main, [mode], ctx) {
     const btn = (ic, label, fn, cls = '') => h('button', { class: 'action ' + cls, onclick: fn }, icon(ic), label);
     const list = [];
     if (state === 'play' || state === 'wait') {
-      list.push(btn('bulb', 'Подсказка', showHint));
-      list.push(btn('eye', 'Решение', () => giveUp()));
+      list.push(btn('bulb', tr('Подсказка'), showHint));
+      list.push(btn('eye', tr('Решение'), () => giveUp()));
     } else if (state === 'failed') {
-      list.push(btn('refresh', 'Ещё раз', retry));
-      list.push(btn('eye', 'Решение', showSolution));
-      list.push(btn('next', 'Дальше', next, 'attention'));
+      list.push(btn('refresh', tr('Ещё раз'), retry));
+      list.push(btn('eye', tr('Решение'), showSolution));
+      list.push(btn('next', tr('Дальше'), next, 'attention'));
     } else if (state === 'solved') {
-      if (puzzle && puzzle.gameId) list.push(btn('analysis', 'Партия', () => { location.hash = `#/analysis/${puzzle.gameId}`; }));
-      list.push(btn('next', 'Дальше', next, 'attention'));
+      if (puzzle && puzzle.gameId) list.push(btn('analysis', tr('Партия'), () => { location.hash = `#/analysis/${puzzle.gameId}`; }));
+      list.push(btn('next', tr('Дальше'), next, 'attention'));
     }
     fill(actions, list);
   }
@@ -96,15 +97,15 @@ export async function render(main, [mode], ctx) {
     state = 'loading';
     board.setArrows([]);
     board.setMarks([]);
-    setBanner('', 'Загружаем задачу…');
+    setBanner('', tr('Загружаем задачу…'));
     renderActions();
     let data;
     try {
       data = await api('GET', '/api/puzzles/next' + (mistakes ? '?mode=mistakes' : ''));
     } catch (err) {
       if (err.status === 401) {
-        showEmpty(empty('user', 'Нужен вход', 'Ошибки собираются из ваших разобранных партий.',
-          h('a', { class: 'btn btn-primary', href: '#/login' }, 'Войти')));
+        showEmpty(empty('user', tr('Нужен вход'), tr('Ошибки собираются из ваших разобранных партий.'),
+          h('a', { class: 'btn btn-primary', href: '#/login' }, tr('Войти'))));
         return;
       }
       throw err;
@@ -114,15 +115,15 @@ export async function render(main, [mode], ctx) {
     if (!puzzle) {
       const box = h('div');
       if (mistakes) {
-        fill(box, empty('check', 'Ошибок для тренировки нет',
-          'Сыграйте партию и запустите разбор: ваши ошибки и зевки превратятся в задачи «найдите лучший ход».',
-          h('a', { class: 'btn btn-primary', href: '#/bots' }, 'Сыграть с ботом')));
+        fill(box, empty('check', tr('Ошибок для тренировки нет'),
+          tr('Сыграйте партию и запустите разбор: ваши ошибки и зевки превратятся в задачи «найдите лучший ход».'),
+          h('a', { class: 'btn btn-primary', href: '#/bots' }, tr('Сыграть с ботом'))));
       } else if (data.total === 0) {
-        fill(box, empty('puzzle', 'Задач пока нет',
-          app.me && app.me.admin ? 'Загрузите базу задач lichess — инструкция на странице сервера.' : 'Они появятся, когда администратор загрузит базу задач.',
-          app.me && app.me.admin ? h('a', { class: 'btn btn-primary', href: '#/admin' }, 'Страница сервера') : null));
+        fill(box, empty('puzzle', tr('Задач пока нет'),
+          app.me && app.me.admin ? tr('Загрузите базу задач lichess — инструкция на странице сервера.') : tr('Они появятся, когда администратор загрузит базу задач.'),
+          app.me && app.me.admin ? h('a', { class: 'btn btn-primary', href: '#/admin' }, tr('Страница сервера')) : null));
       } else {
-        fill(box, empty('star', 'Вы решили все задачи своего уровня', 'Загляните позже.'));
+        fill(box, empty('star', tr('Вы решили все задачи своего уровня'), tr('Загляните позже.')));
       }
       showEmpty(box);
       return;
@@ -138,7 +139,7 @@ export async function render(main, [mode], ctx) {
     board.setMovable(null, []);
     renderInfo();
     if (puzzle.setup) {
-      setBanner('', 'Соперник делает ход…');
+      setBanner('', tr('Соперник делает ход…'));
       await wait(500);
       line = [puzzle.setup];
       const res = await position();
@@ -149,7 +150,7 @@ export async function render(main, [mode], ctx) {
       state = 'play';
       await show(await position(), null, false);
     }
-    setBanner('', mistakes ? 'Найдите ход лучше, чем в партии' : `Ход ${puzzle.color === 'white' ? 'белых' : 'чёрных'}: найдите лучшее продолжение`);
+    setBanner('', mistakes ? tr('Найдите ход лучше, чем в партии') : (puzzle.color === 'white' ? tr('Ход белых: найдите лучшее продолжение') : tr('Ход чёрных: найдите лучшее продолжение')));
     renderActions();
   }
 
@@ -170,7 +171,7 @@ export async function render(main, [mode], ctx) {
     board.setPosition(pos.fen, { lastMove: uci, check: pos.check ? kingSquare(pos.fen, turnOf(pos.fen)) : null, animate: false });
     if (res.status === 'continue') {
       board.setMarks([{ square: uci.slice(2, 4), cls: 'good' }]);
-      setBanner('ok', 'Верно! Продолжайте');
+      setBanner('ok', tr('Верно! Продолжайте'));
       sound.good();
       await wait(450);
       line.push(res.reply);
@@ -179,16 +180,16 @@ export async function render(main, [mode], ctx) {
       board.setMarks([]);
       sound.forSan(after.san[after.san.length - 1]);
       await show(after, res.reply);
-      setBanner('', 'Найдите следующий ход');
+      setBanner('', tr('Найдите следующий ход'));
     } else if (res.status === 'win') {
       state = 'solved';
       if (attempt === 0 && !hinted) streak += 1;
       sessionStorage.setItem('chesslab.streak', String(streak));
       board.setMarks([{ square: uci.slice(2, 4), cls: 'good' }]);
       sound.good();
-      const diff = res.ratingDiff !== undefined ? ` ${res.ratingDiff > 0 ? '+' : ''}${res.ratingDiff}` : '';
+      const diff = res.ratingDiff !== undefined ? `${res.ratingDiff > 0 ? '+' : ''}${res.ratingDiff}` : '';
       if (res.rating !== undefined) rating = res.rating;
-      setBanner('solved', `Решено!${diff ? ' Рейтинг' + diff : ''}`);
+      setBanner('solved', diff ? tr('Решено! Рейтинг {diff}', { diff }) : tr('Решено!'));
       renderInfo();
     } else {
       state = 'failed';
@@ -197,9 +198,9 @@ export async function render(main, [mode], ctx) {
       solution = res.solution || null;
       board.setMarks([{ square: uci.slice(2, 4), cls: 'bad' }]);
       sound.bad();
-      const diff = res.ratingDiff !== undefined ? ` Рейтинг ${res.ratingDiff}` : '';
+      const diff = res.ratingDiff !== undefined ? res.ratingDiff : null;
       if (res.rating !== undefined) rating = res.rating;
-      setBanner('fail', `Неверно.${diff}`);
+      setBanner('fail', diff !== null ? tr('Неверно. Рейтинг {diff}', { diff }) : tr('Неверно.'));
       renderInfo();
     }
     renderActions();
@@ -213,7 +214,7 @@ export async function render(main, [mode], ctx) {
     board.setMarks([]);
     board.setArrows([]);
     await show(await position(), puzzle.setup || null, false);
-    setBanner('', 'Попробуйте ещё раз');
+    setBanner('', tr('Попробуйте ещё раз'));
     renderActions();
   }
 
@@ -223,7 +224,7 @@ export async function render(main, [mode], ctx) {
       const res = await api('POST', `/api/puzzles/${puzzle.id}/hint`, { moves: played });
       board.setMarks([{ square: res.square, cls: 'hint' }]);
       hinted = true;
-      setBanner('', 'Этой фигурой. Задача уже не пойдёт в рейтинг.');
+      setBanner('', tr('Этой фигурой. Задача уже не пойдёт в рейтинг.'));
     } catch (err) {
       toast(err.message, { kind: 'error' });
     }
@@ -248,7 +249,7 @@ export async function render(main, [mode], ctx) {
     line = puzzle.setup ? [puzzle.setup] : [];
     played = [];
     await show(await position(), puzzle.setup || null, false);
-    setBanner('fail', 'Решение');
+    setBanner('fail', tr('Решение'));
     for (const uci of solution) {
       await wait(700);
       line.push(uci);
@@ -262,7 +263,7 @@ export async function render(main, [mode], ctx) {
   try {
     await next();
   } catch (err) {
-    showEmpty(empty('alert', 'Не удалось загрузить задачу', err.message));
+    showEmpty(empty('alert', tr('Не удалось загрузить задачу'), err.message));
   }
   return () => board.destroy();
 }

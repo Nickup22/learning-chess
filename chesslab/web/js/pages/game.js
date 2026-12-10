@@ -12,11 +12,12 @@ import {
   avatar, confirmSheet, empty, fill, formatClock, formatScore, h, pageTop, playerName, resultText, sheet, spinner,
   STATUS_TEXT, tcLabel, toast, winPercent,
 } from '../ui.js';
+import { tr } from '../i18n.js';
 
 export async function render(main, [id], ctx) {
   ctx.immersive(true);
-  ctx.title('Партия', { back: true });
-  main.append(spinner('Загружаем партию…'));
+  ctx.title(tr('Партия'), { back: true });
+  main.append(spinner(tr('Загружаем партию…')));
 
 
   let game = null;
@@ -36,8 +37,8 @@ export async function render(main, [id], ctx) {
 
   // -- elements
   const root = h('div', { class: 'game' });
-  const topBar = pageTop('Партия', [
-    h('button', { class: 'icon-btn', 'aria-label': 'Перевернуть доску', onclick: () => flip() }, icon('flip'))]);
+  const topBar = pageTop(tr('Партия'), [
+    h('button', { class: 'icon-btn', 'aria-label': tr('Перевернуть доску'), onclick: () => flip() }, icon('flip'))]);
   const bars = { top: playerBarEl(), bottom: playerBarEl() };
   const evalBar = h('div', { class: 'eval-bar hidden' }, h('div', { class: 'white-part' }), h('div', { class: 'eval-text' }));
   const boardHolder = h('div', { class: 'board-holder' });
@@ -54,9 +55,9 @@ export async function render(main, [id], ctx) {
 
   function movesNav() {
     return h('div', { class: 'row', style: { gap: '0', flexWrap: 'nowrap' } },
-      h('button', { class: 'icon-btn', 'aria-label': 'Предыдущий ход', onclick: () => step(-1) }, icon('back')),
+      h('button', { class: 'icon-btn', 'aria-label': tr('Предыдущий ход'), onclick: () => step(-1) }, icon('back')),
       h('div', { style: { flex: '1', minWidth: '0' } }, moves),
-      h('button', { class: 'icon-btn', 'aria-label': 'Следующий ход', onclick: () => step(1) }, icon('next')));
+      h('button', { class: 'icon-btn', 'aria-label': tr('Следующий ход'), onclick: () => step(1) }, icon('next')));
   }
 
   function playerBarEl() {
@@ -96,7 +97,7 @@ export async function render(main, [id], ctx) {
     myColor = colorOf(g);
     setClock(g.clock);
     const opp = myColor ? g[opponentColor()] : null;
-    const what = opp ? `${opp.name}${opp.profile ? ' · ' + opp.profile.name : ''}` : `${g.white.name} — ${g.black.name}`;
+    const what = opp ? `${opp.name}${opp.profile ? ' · ' + tr(opp.profile.name) : ''}` : `${g.white.name} — ${g.black.name}`;
     topBar.setTitle(`${what} · ${tcLabel(g.tc)}`);
     ctx.title(what, { back: true });
   }
@@ -191,7 +192,7 @@ export async function render(main, [id], ctx) {
         sanNode(san, black ? 'black' : 'white'), review && review.class && CLASSES[review.class] ? classBadge(review.class) : null);
       items.push(el);
     });
-    if (!items.length) items.push(h('span', { class: 'faint', style: { padding: '4px 8px' } }, 'Ходов пока нет'));
+    if (!items.length) items.push(h('span', { class: 'faint', style: { padding: '4px 8px' } }, tr('Ходов пока нет')));
     fill(moves, items);
     const current = moves.querySelector('.mv.current');
     if (current) current.scrollIntoView({ block: 'nearest', inline: 'center' });
@@ -205,25 +206,25 @@ export async function render(main, [id], ctx) {
       return;
     }
     if (viewPly !== null) {
-      fill(statusLine, h('button', { class: 'btn btn-small btn-secondary', onclick: () => goto(null) }, icon('last'), 'К текущей позиции'));
+      fill(statusLine, h('button', { class: 'btn btn-small btn-secondary', onclick: () => goto(null) }, icon('last'), tr('К текущей позиции')));
       return;
     }
     if (!myColor) {
-      fill(statusLine, icon('eye'), `Ход ${game.turn === 'white' ? 'белых' : 'чёрных'}`);
+      fill(statusLine, icon('eye'), (game.turn === 'white' ? tr('Ход белых') : tr('Ход чёрных')));
       return;
     }
     if (game.turn === myColor) {
       statusLine.classList.add('attention');
-      fill(statusLine, game.moves.length < 2 && game.tc ? 'Ваш ход — на первый ход 30 секунд' : 'Ваш ход');
+      fill(statusLine, game.moves.length < 2 && game.tc ? tr('Ваш ход — на первый ход 30 секунд') : tr('Ваш ход'));
     } else {
-      fill(statusLine, opponentIsBot() ? [h('span', { class: 'spinner', style: { width: '16px', height: '16px' } }), 'Бот думает…'] : 'Ход соперника',
-        premove ? h('button', { class: 'btn btn-small btn-secondary premove-chip', title: 'Отменить премув', onclick: () => setPremove(null) },
-          `Премув ${premoveText(premove)}`, icon('close')) : null);
+      fill(statusLine, opponentIsBot() ? [h('span', { class: 'spinner', style: { width: '16px', height: '16px' } }), tr('Бот думает…')] : tr('Ход соперника'),
+        premove ? h('button', { class: 'btn btn-small btn-secondary premove-chip', title: tr('Отменить премув'), onclick: () => setPremove(null) },
+          tr('Премув {move}', { move: premoveText(premove) }), icon('close')) : null);
     }
   }
 
   function premoveText(uci) {
-    const promo = { q: ' ферзь', r: ' ладья', b: ' слон', n: ' конь' }[uci[4]] || '';
+    const promo = { q: tr(' ферзь'), r: tr(' ладья'), b: tr(' слон'), n: tr(' конь') }[uci[4]] || '';
     return `${uci.slice(0, 2)}–${uci.slice(2, 4)}${promo}`;
   }
 
@@ -237,29 +238,29 @@ export async function render(main, [id], ctx) {
     if (live() && myColor) {
       const myTurn = game.turn === myColor;
       if (assistsOn()) {
-        list.push(action('bulb', 'Подсказка', hint, { disabled: !myTurn }));
-        list.push(action('target', 'Угроза', threat, { disabled: !myTurn }));
-        list.push(action('undo', 'Назад', takeback, { disabled: game.moves.length === 0 }));
-        list.push(action('analysis', 'Оценка', () => { settings.set('assistEval', !settings.get('assistEval')); renderEval(true); renderActions(); },
+        list.push(action('bulb', tr('Подсказка'), hint, { disabled: !myTurn }));
+        list.push(action('target', tr('Угроза'), threat, { disabled: !myTurn }));
+        list.push(action('undo', tr('Назад'), takeback, { disabled: game.moves.length === 0 }));
+        list.push(action('analysis', tr('Оценка'), () => { settings.set('assistEval', !settings.get('assistEval')); renderEval(true); renderActions(); },
           { on: settings.get('assistEval') }));
-        list.push(action('more', 'Ещё', moreMenu));
+        list.push(action('more', tr('Ещё'), moreMenu));
       } else {
-        list.push(action('draw', 'Ничья', offerDraw, { disabled: game.moves.length < 2 }));
-        list.push(action('flag', game.moves.length < 2 ? 'Прервать' : 'Сдаться', resign));
-        if (!game.rated) list.push(action('undo', 'Назад', takeback, { disabled: game.moves.length === 0 }));
-        list.push(action('chat', 'Чат', openChat));
-        list.push(action('more', 'Ещё', moreMenu));
+        list.push(action('draw', tr('Ничья'), offerDraw, { disabled: game.moves.length < 2 }));
+        list.push(action('flag', game.moves.length < 2 ? tr('Прервать') : tr('Сдаться'), resign));
+        if (!game.rated) list.push(action('undo', tr('Назад'), takeback, { disabled: game.moves.length === 0 }));
+        list.push(action('chat', tr('Чат'), openChat));
+        list.push(action('more', tr('Ещё'), moreMenu));
       }
     } else if (!live()) {
       if (game.status !== 'aborted' && game.moves.length) {
-        list.push(action('analysis', 'Разбор', () => { location.hash = `#/analysis/${game.id}`; }, { attention: true }));
+        list.push(action('analysis', tr('Разбор'), () => { location.hash = `#/analysis/${game.id}`; }, { attention: true }));
       }
-      if (myColor && game.source === 'live') list.push(action('refresh', 'Реванш', rematch));
-      list.push(action('plus', 'Новая', () => { location.hash = opponentIsBot() ? '#/bots' : '#/'; }));
-      list.push(action('flip', 'Повернуть', flip));
+      if (myColor && game.source === 'live') list.push(action('refresh', tr('Реванш'), rematch));
+      list.push(action('plus', tr('Новая'), () => { location.hash = opponentIsBot() ? '#/bots' : '#/'; }));
+      list.push(action('flip', tr('Повернуть'), flip));
     } else {
-      list.push(action('flip', 'Повернуть', flip));
-      list.push(action('chat', 'Чат', openChat));
+      list.push(action('flip', tr('Повернуть'), flip));
+      list.push(action('chat', tr('Чат'), openChat));
     }
     fill(actions, list);
   }
@@ -297,10 +298,10 @@ export async function render(main, [id], ctx) {
   function renderOffer() {
     if (!offer) { offerBar.className = 'hidden'; return; }
     offerBar.className = 'offer-bar';
-    const text = offer.kind === 'draw' ? 'Соперник предлагает ничью' : 'Соперник просит отменить ход';
+    const text = offer.kind === 'draw' ? tr('Соперник предлагает ничью') : tr('Соперник просит отменить ход');
     fill(offerBar, icon(offer.kind === 'draw' ? 'draw' : 'undo'), h('span', { class: 'grow' }, text),
-      h('button', { class: 'btn btn-small btn-secondary', onclick: () => answerOffer(false) }, 'Нет'),
-      h('button', { class: 'btn btn-small btn-primary', onclick: () => answerOffer(true) }, 'Да'));
+      h('button', { class: 'btn btn-small btn-secondary', onclick: () => answerOffer(false) }, tr('Нет')),
+      h('button', { class: 'btn btn-small btn-primary', onclick: () => answerOffer(true) }, tr('Да')));
   }
 
   // -- actions
@@ -343,7 +344,7 @@ export async function render(main, [id], ctx) {
     const uci = premove;
     setPremove(null);
     if (!game.legal.includes(uci)) {
-      toast(`Премув ${premoveText(uci)} отменён: после хода соперника он невозможен`, { timeout: 2500 });
+      toast(tr('Премув {move} отменён: после хода соперника он невозможен', { move: premoveText(uci) }), { timeout: 2500 });
       return;
     }
     if (viewPly === null) board.applyMove(uci);
@@ -371,11 +372,11 @@ export async function render(main, [id], ctx) {
       hintStage = { ply, step: stepNo };
       if (stepNo === 1) {
         board.setMarks([{ square: res.move.slice(0, 2), cls: 'hint' }]);
-        toast('Подумайте, куда пойти этой фигурой. Нажмите ещё раз, чтобы увидеть ход.', { iconName: 'bulb' });
+        toast(tr('Подумайте, куда пойти этой фигурой. Нажмите ещё раз, чтобы увидеть ход.'), { iconName: 'bulb' });
       } else {
         board.setMarks([]);
         board.setArrows([{ from: res.move.slice(0, 2), to: res.move.slice(2, 4), color: '#7fb441' }]);
-        toast(`Лучший ход: ${res.san}`, { iconName: 'bulb' });
+        toast(tr('Лучший ход: {san}', { san: res.san }), { iconName: 'bulb' });
       }
     } catch (err) {
       toast(err.message, { kind: 'error' });
@@ -387,9 +388,9 @@ export async function render(main, [id], ctx) {
       const res = await app.socket.request({ t: 'assist', game: game.id, kind: 'threat' }, 30000);
       if (res.move && res.serious) {
         board.setArrows([{ from: res.move.slice(0, 2), to: res.move.slice(2, 4), color: '#e0402e' }]);
-        toast(`Соперник угрожает: ${res.san}`, { iconName: 'target' });
+        toast(tr('Соперник угрожает: {san}', { san: res.san }), { iconName: 'target' });
       } else {
-        toast('Серьёзных угроз нет', { iconName: 'check' });
+        toast(tr('Серьёзных угроз нет'), { iconName: 'check' });
       }
     } catch (err) {
       toast(err.message, { kind: 'error' });
@@ -399,23 +400,23 @@ export async function render(main, [id], ctx) {
   async function takeback() {
     try {
       await app.socket.request({ t: 'takeback', game: game.id }, 10000);
-      if (!opponentIsBot()) toast('Просьба отменить ход отправлена');
+      if (!opponentIsBot()) toast(tr('Просьба отменить ход отправлена'));
     } catch (err) {
       toast(err.message, { kind: 'error' });
     }
   }
 
   async function offerDraw() {
-    if (!(await confirmSheet('Предложить ничью?', 'Соперник может согласиться или отказаться.', 'Предложить', 'primary'))) return;
+    if (!(await confirmSheet(tr('Предложить ничью?'), tr('Соперник может согласиться или отказаться.'), tr('Предложить'), 'primary'))) return;
     app.socket.send({ t: 'draw', game: game.id, offer: true });
-    toast('Предложение ничьей отправлено');
+    toast(tr('Предложение ничьей отправлено'));
   }
 
   async function resign() {
     const abort = game.moves.length < 2;
     if (settings.get('confirmResign')) {
-      const ok = await confirmSheet(abort ? 'Прервать партию?' : 'Сдаться?',
-        abort ? 'Партия не будет засчитана.' : 'Партия будет проиграна.', abort ? 'Прервать' : 'Сдаться');
+      const ok = await confirmSheet(abort ? tr('Прервать партию?') : tr('Сдаться?'),
+        abort ? tr('Партия не будет засчитана.') : tr('Партия будет проиграна.'), abort ? tr('Прервать') : tr('Сдаться'));
       if (!ok) return;
     }
     app.socket.send({ t: abort ? 'abort' : 'resign', game: game.id });
@@ -432,7 +433,7 @@ export async function render(main, [id], ctx) {
   async function rematch() {
     try {
       await app.socket.request({ t: 'rematch', game: game.id });
-      toast('Реванш предложен');
+      toast(tr('Реванш предложен'));
     } catch (err) {
       toast(err.message, { kind: 'error' });
     }
@@ -441,26 +442,26 @@ export async function render(main, [id], ctx) {
   function moreMenu() {
     const items = [];
     if (assistsOn()) {
-      items.push(['draw', 'Предложить ничью', offerDraw, game.moves.length >= 2]);
-      items.push(['flag', game.moves.length < 2 ? 'Прервать партию' : 'Сдаться', resign, true]);
+      items.push(['draw', tr('Предложить ничью'), offerDraw, game.moves.length >= 2]);
+      items.push(['flag', game.moves.length < 2 ? tr('Прервать партию') : tr('Сдаться'), resign, true]);
     }
-    items.push(['flip', 'Перевернуть доску', flip, true]);
-    items.push(['lightning', settings.get('premoves') ? 'Выключить премувы' : 'Включить премувы', () => {
+    items.push(['flip', tr('Перевернуть доску'), flip, true]);
+    items.push(['lightning', settings.get('premoves') ? tr('Выключить премувы') : tr('Включить премувы'), () => {
       settings.set('premoves', !settings.get('premoves'));
       if (!settings.get('premoves')) premove = null;
       renderBoard(false);
       renderStatus();
-      toast(settings.get('premoves') ? 'Премувы включены: ходите, пока думает соперник' : 'Премувы выключены', { iconName: 'lightning', timeout: 2000 });
+      toast(settings.get('premoves') ? tr('Премувы включены: ходите, пока думает соперник') : tr('Премувы выключены'), { iconName: 'lightning', timeout: 2000 });
     }, live() && myColor]);
-    items.push(['chat', 'Чат партии', openChat, true]);
-    items.push([settings.get('sound') ? 'mute' : 'sound', settings.get('sound') ? 'Выключить звук' : 'Включить звук',
+    items.push(['chat', tr('Чат партии'), openChat, true]);
+    items.push([settings.get('sound') ? 'mute' : 'sound', settings.get('sound') ? tr('Выключить звук') : tr('Включить звук'),
       () => settings.set('sound', !settings.get('sound')), true]);
     if (assistsOn()) {
-      items.push(['star', settings.get('assistReview') ? 'Не оценивать мои ходы' : 'Оценивать мои ходы',
+      items.push(['star', settings.get('assistReview') ? tr('Не оценивать мои ходы') : tr('Оценивать мои ходы'),
         () => { settings.set('assistReview', !settings.get('assistReview')); }, true]);
     }
     let close = null;
-    close = sheet('Партия', h('div', { class: 'list' }, items.filter((i) => i[3]).map(([ic, label, fn]) =>
+    close = sheet(tr('Партия'), h('div', { class: 'list' }, items.filter((i) => i[3]).map(([ic, label, fn]) =>
       h('button', { class: 'list-item clickable', style: { background: 'none', border: '0', width: '100%', color: 'inherit', cursor: 'pointer' },
         onclick: () => { close(); fn(); } }, icon(ic), h('span', { class: 'grow title', style: { textAlign: 'left' } }, label)))));
   }
@@ -468,7 +469,7 @@ export async function render(main, [id], ctx) {
   function openChat() {
     const room = `game:${game.id}`;
     const lines = h('div', { class: 'chat-lines' });
-    const input = h('input', { type: 'text', placeholder: 'Сообщение', maxlength: '400' });
+    const input = h('input', { type: 'text', placeholder: tr('Сообщение'), maxlength: '400' });
     const addLine = (m) => {
       lines.append(h('div', { class: 'chat-line' }, h('b', {}, m.user), m.text));
       lines.scrollTop = lines.scrollHeight;
@@ -482,9 +483,9 @@ export async function render(main, [id], ctx) {
       input.value = '';
     };
     input.addEventListener('keydown', (e) => { if (e.key === 'Enter') send(); });
-    sheet('Чат партии', h('div', { class: 'chat-box' }, lines,
+    sheet(tr('Чат партии'), h('div', { class: 'chat-box' }, lines,
       app.me ? h('div', { class: 'chat-form' }, input, h('button', { class: 'btn btn-primary', onclick: send }, icon('send'))) :
-        h('p', { class: 'faint' }, 'Войдите, чтобы писать в чат')), [], { onclose: off });
+        h('p', { class: 'faint' }, tr('Войдите, чтобы писать в чат'))), [], { onclose: off });
   }
 
   async function reviewLastMove(ply) {
@@ -509,11 +510,11 @@ export async function render(main, [id], ctx) {
     resultShown = true;
     const won = myColor && game.winner === myColor;
     const lost = myColor && game.winner && game.winner !== myColor;
-    let title = 'Ничья';
-    if (game.status === 'aborted') title = 'Партия прервана';
-    else if (won) title = 'Победа!';
-    else if (lost) title = 'Поражение';
-    else if (!myColor && game.winner) title = game.winner === 'white' ? 'Победили белые' : 'Победили чёрные';
+    let title = tr('Ничья');
+    if (game.status === 'aborted') title = tr('Партия прервана');
+    else if (won) title = tr('Победа!');
+    else if (lost) title = tr('Поражение');
+    else if (!myColor && game.winner) title = game.winner === 'white' ? tr('Победили белые') : tr('Победили чёрные');
     const diff = (color) => {
       const d = game.ratingDiff && game.ratingDiff[color];
       if (d === undefined || d === null) return null;
@@ -527,9 +528,9 @@ export async function render(main, [id], ctx) {
       h('div', { class: 'result-players' }, rp('white'), h('span', { class: 'vs' }, game.result === '1/2-1/2' ? '½–½' : game.result), rp('black')));
     const buttons = [];
     if (game.status !== 'aborted' && game.moves.length) {
-      buttons.push(['Разбор партии', () => { location.hash = `#/analysis/${game.id}`; }, 'primary']);
+      buttons.push([tr('Разбор партии'), () => { location.hash = `#/analysis/${game.id}`; }, 'primary']);
     }
-    if (myColor) buttons.push(['Реванш', () => rematch(), 'secondary']);
+    if (myColor) buttons.push([tr('Реванш'), () => rematch(), 'secondary']);
     sheet(null, body, buttons);
   }
 
@@ -591,7 +592,7 @@ export async function render(main, [id], ctx) {
     renderOffer();
     renderAll(true);
     sound.move();
-    if (removed > 0 && myColor) toast(removed === 1 ? 'Ход отменён' : 'Ходы отменены', { iconName: 'undo', timeout: 1500 });
+    if (removed > 0 && myColor) toast(removed === 1 ? tr('Ход отменён') : tr('Ходы отменены'), { iconName: 'undo', timeout: 1500 });
     evalScore = null;
     renderEval(true);
   }
@@ -612,7 +613,7 @@ export async function render(main, [id], ctx) {
   try {
     g = await load();
   } catch (err) {
-    fill(main, topBar, empty('alert', 'Партия не найдена', 'Возможно, ссылка устарела.', h('a', { class: 'btn btn-primary', href: '#/' }, 'На главную')));
+    fill(main, topBar, empty('alert', tr('Партия не найдена'), tr('Возможно, ссылка устарела.'), h('a', { class: 'btn btn-primary', href: '#/' }, tr('На главную'))));
     return null;
   }
   setGame(g);
@@ -636,14 +637,14 @@ export async function render(main, [id], ctx) {
     renderOffer();
     sound.notify();
   });
-  ctx.on('drawDeclined', (m) => { if (m.game === game.id && m.by !== myColor) toast('Ничья отклонена'); });
+  ctx.on('drawDeclined', (m) => { if (m.game === game.id && m.by !== myColor) toast(tr('Ничья отклонена')); });
   ctx.on('takebackOffer', (m) => {
     if (m.game !== game.id || m.by === myColor || !myColor) return;
     offer = { kind: 'takeback' };
     renderOffer();
     sound.notify();
   });
-  ctx.on('takebackDeclined', (m) => { if (m.game === game.id && m.by !== myColor) toast('Соперник не согласился отменить ход'); });
+  ctx.on('takebackDeclined', (m) => { if (m.game === game.id && m.by !== myColor) toast(tr('Соперник не согласился отменить ход')); });
   // After a reconnect: resubscribe and resync.
   let first = true;
   ctx.onOpen(async () => {

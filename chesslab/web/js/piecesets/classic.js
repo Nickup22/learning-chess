@@ -1,4 +1,4 @@
-// "Классика": tournament Staunton silhouettes, drawn flat like a printed diagram. White pieces
+// "Classic": tournament Staunton silhouettes, drawn flat like a printed diagram. White pieces
 // are paper with an ink outline, black ones ink with light inner lines.
 
 import { circle, vectorSVG } from './vector.js';

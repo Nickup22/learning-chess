@@ -1,4 +1,4 @@
-// "Геометрия": pieces built from circles, triangles and rectangles, flat colors with the right
+// "Geometric": pieces built from circles, triangles and rectangles, flat colors with the right
 // half in shade, as if lit from the left.
 
 import { circle, vectorSVG } from './vector.js';

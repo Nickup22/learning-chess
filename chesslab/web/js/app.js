@@ -4,14 +4,15 @@ import { icon } from './icons.js';
 import { api, Socket } from './net.js';
 import { sound, unlockAudio } from './sound.js';
 import { app } from './state.js';
-import { avatar, closeAllSheets, fill, goBack, h, sheet, toast } from './ui.js';
+import { avatar, closeAllSheets, fill, goBack, h, languageSheet, sheet, toast } from './ui.js';
+import { applyDocumentLanguage, lang, tr } from './i18n.js';
 
 const TABS = [
-  ['#/', 'tab-play', 'Играть', /^#\/($|bots|game)/],
-  ['#/puzzles', 'tab-puzzle', 'Задачи', /^#\/puzzles/],
-  ['#/analysis', 'tab-analysis', 'Разбор', /^#\/analysis/],
-  ['#/arena', 'tab-arena', 'Арена', /^#\/arena/],
-  ['#/more', 'tab-more', 'Ещё', /^#\/(more|@|settings|admin|tv|top|messages|chat|login|register|developers)/],
+  ['#/', 'tab-play', tr('Играть'), /^#\/($|bots|game)/],
+  ['#/puzzles', 'tab-puzzle', tr('Задачи'), /^#\/puzzles/],
+  ['#/analysis', 'tab-analysis', tr('Разбор'), /^#\/analysis/],
+  ['#/arena', 'tab-arena', tr('Арена'), /^#\/arena/],
+  ['#/more', 'tab-more', tr('Ещё'), /^#\/(more|@|settings|admin|tv|top|messages|chat|login|register|developers)/],
 ];
 
 const ROUTES = [
@@ -45,9 +46,10 @@ function buildShell() {
   els.meBox = h('a', { class: 'me-box', href: '#/login' });
   els.sidebar = h('nav', { class: 'sidebar' }, brand(), els.sidebarNav, h('div', { class: 'grow' }), els.meBox);
   els.title = h('div', { class: 'page-title' });
-  els.back = h('button', { class: 'icon-btn hidden', 'aria-label': 'Назад', onclick: goBack }, icon('back'));
-  els.topAccount = h('a', { class: 'icon-btn', href: '#/login', 'aria-label': 'Профиль' }, icon('user'));
-  els.topbar = h('header', { class: 'topbar' }, els.back, brand(), els.title, els.topAccount);
+  els.back = h('button', { class: 'icon-btn hidden', 'aria-label': tr('Назад'), onclick: goBack }, icon('back'));
+  els.topAccount = h('a', { class: 'icon-btn', href: '#/login', 'aria-label': tr('Профиль') }, icon('user'));
+  els.langBtn = h('button', { class: 'lang-btn', 'aria-label': tr('Язык'), title: tr('Язык'), onclick: languageSheet }, lang().toUpperCase());
+  els.topbar = h('header', { class: 'topbar' }, els.back, brand(), els.title, els.langBtn, els.topAccount);
   els.main = h('main', { class: 'main', id: 'main' });
   els.tabbar = h('nav', { class: 'tabbar' });
   root.append(els.sidebar, h('div', { class: 'content' }, els.topbar, els.main), els.tabbar);
@@ -62,12 +64,12 @@ function renderNav() {
       ic === 'tab-play' && myTurn ? h('span', { class: 'tab-dot' }) : null)));
   const side = [
     ...TABS.slice(0, 4).map(([href, ic, label, re]) => [href, ic, label, re]),
-    ['#/tv', 'tv', 'Смотреть', /^#\/tv/],
-    ['#/top', 'crown', 'Рейтинг', /^#\/top/],
-    ['#/messages', 'mail', 'Сообщения', /^#\/messages/],
-    ['#/settings', 'settings', 'Настройки', /^#\/settings/],
+    ['#/tv', 'tv', tr('Смотреть'), /^#\/tv/],
+    ['#/top', 'crown', tr('Рейтинг'), /^#\/top/],
+    ['#/messages', 'mail', tr('Сообщения'), /^#\/messages/],
+    ['#/settings', 'settings', tr('Настройки'), /^#\/settings/],
   ];
-  if (app.me && app.me.admin) side.push(['#/admin', 'shield', 'Сервер', /^#\/admin/]);
+  if (app.me && app.me.admin) side.push(['#/admin', 'shield', tr('Сервер'), /^#\/admin/]);
   fill(els.sidebarNav, side.map(([href, ic, label, re]) =>
     h('a', { class: 'nav ' + (re.test(hash) ? 'active' : ''), href }, icon(ic), label)));
   if (app.me) {
@@ -77,7 +79,7 @@ function renderNav() {
     fill(els.topAccount, avatar(app.me.name, { bot: app.me.bot, size: 'small' }));
   } else {
     els.meBox.href = '#/login';
-    fill(els.meBox, icon('user'), h('b', {}, 'Войти'));
+    fill(els.meBox, icon('user'), h('b', {}, tr('Войти')));
     els.topAccount.href = '#/login';
     fill(els.topAccount, icon('user'));
   }
@@ -144,8 +146,8 @@ async function route() {
   els.main.replaceChildren();
   window.scrollTo(0, 0);
   if (!match) {
-    ctx.title('Не найдено');
-    els.main.append(h('div', { class: 'empty' }, h('h3', {}, 'Такой страницы нет'), h('a', { class: 'btn btn-primary', href: '#/' }, 'На главную')));
+    ctx.title(tr('Не найдено'));
+    els.main.append(h('div', { class: 'empty' }, h('h3', {}, tr('Такой страницы нет')), h('a', { class: 'btn btn-primary', href: '#/' }, tr('На главную'))));
     return;
   }
   try {
@@ -163,7 +165,7 @@ async function route() {
   } catch (err) {
     console.error(err);
     ctx.immersive(false);
-    els.main.replaceChildren(h('div', { class: 'empty' }, h('h3', {}, 'Не получилось открыть страницу'),
+    els.main.replaceChildren(h('div', { class: 'empty' }, h('h3', {}, tr('Не получилось открыть страницу')),
       h('p', { class: 'muted' }, String(err.message || err))));
   }
 }
@@ -200,17 +202,17 @@ export async function logout() {
 // -- global socket events
 
 function describeChallenge(ch) {
-  const tc = ch.tc ? ch.tc.name : 'без часов';
-  return `${ch.rated ? 'рейтинговая' : 'товарищеская'}, ${tc}`;
+  const tc = ch.tc ? ch.tc.name : tr('без часов');
+  return `${ch.rated ? tr('рейтинговая') : tr('товарищеская')}, ${tc}`;
 }
 
 function showChallenge(ch) {
   sound.notify();
-  toast(`${ch.challenger.name} (${ch.challenger.rating || '?'}) вызывает вас: ${describeChallenge(ch)}`, {
+  toast(tr('{name} ({rating}) вызывает вас: {what}', { name: ch.challenger.name, rating: ch.challenger.rating || '?', what: describeChallenge(ch) }), {
     timeout: 30000, iconName: 'swords',
     actions: [
-      ['Отклонить', () => app.socket.send({ t: 'declineChallenge', challenge: ch.id }), 'btn-secondary'],
-      ['Принять', () => app.socket.send({ t: 'acceptChallenge', challenge: ch.id }), 'btn-primary'],
+      [tr('Отклонить'), () => app.socket.send({ t: 'declineChallenge', challenge: ch.id }), 'btn-secondary'],
+      [tr('Принять'), () => app.socket.send({ t: 'acceptChallenge', challenge: ch.id }), 'btn-primary'],
     ],
   });
 }
@@ -239,7 +241,7 @@ function bindSocket() {
     if (app.me && msg.challenge.dest.id === app.me.id) showChallenge(msg.challenge);
   });
   s.on('challengeDeclined', (msg) => {
-    if (app.me && msg.by !== app.me.name) toast(`${msg.by} отклонил вызов`, { kind: 'error' });
+    if (app.me && msg.by !== app.me.name) toast(tr('{by} отклонил вызов', { by: msg.by }), { kind: 'error' });
   });
   s.on('gameStart', (msg) => {
     const game = msg.game;
@@ -261,7 +263,7 @@ function bindSocket() {
     if (msg.room.startsWith('dm:') && app.me && msg.user !== app.me.name && !location.hash.startsWith('#/messages/')) {
       toast(`${msg.user}: ${msg.text}`, {
         iconName: 'mail', timeout: 6000,
-        actions: [['Ответить', () => { location.hash = `#/messages/${encodeURIComponent(msg.user)}`; }, 'btn-primary']],
+        actions: [[tr('Ответить'), () => { location.hash = `#/messages/${encodeURIComponent(msg.user)}`; }, 'btn-primary']],
       });
     }
   });
@@ -284,16 +286,24 @@ export function installHelp() {
     return;
   }
   const ios = /iphone|ipad|ipod/i.test(navigator.userAgent);
-  sheet('Установить как приложение', h('div', { class: 'stack' },
-    h('p', {}, 'ChessLab откроется с главного экрана на весь экран, без адресной строки — как обычное приложение.'),
+  sheet(tr('Установить как приложение'), h('div', { class: 'stack' },
+    h('p', {}, tr('ChessLab откроется с главного экрана на весь экран, без адресной строки — как обычное приложение.')),
     ios
-      ? h('p', { class: 'muted' }, 'В Safari нажмите «Поделиться», затем «На экран «Домой»».')
-      : h('p', { class: 'muted' }, 'В Chrome откройте меню (⋮) и выберите «Установить приложение» или «Добавить на главный экран».'),
+      ? h('p', { class: 'muted' }, tr('В Safari нажмите «Поделиться», затем «На экран «Домой»».'))
+      : h('p', { class: 'muted' }, tr('В Chrome откройте меню (⋮) и выберите «Установить приложение» или «Добавить на главный экран».')),
     location.protocol !== 'https:' && location.hostname !== 'localhost'
-      ? h('p', { class: 'faint' }, 'Браузеры разрешают установку только по HTTPS.') : null));
+      ? h('p', { class: 'faint' }, tr('Браузеры разрешают установку только по HTTPS.')) : null));
+}
+
+// Texts that index.html holds in Russian: the description and the notice about a lost connection.
+function translateStaticText() {
+  document.querySelector('meta[name="description"]').content = tr('ChessLab — шахматы с людьми и ботами, разбор партий, задачи и турниры движков');
+  document.getElementById('conn-status').textContent = tr('Нет связи с сервером…');
 }
 
 async function boot() {
+  applyDocumentLanguage();
+  translateStaticText();
   buildShell();
   unlockAudio();
   setupPWA();

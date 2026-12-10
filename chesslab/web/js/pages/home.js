@@ -6,11 +6,12 @@ import { icon } from '../icons.js';
 import { api } from '../net.js';
 import { app } from '../state.js';
 import { h, fill, sheet, segmented, toast, toggle, avatar, playerName, TIME_CONTROLS, empty, tcLabel } from '../ui.js';
+import { tr } from '../i18n.js';
 
 let lastTc = localStorage.getItem('chesslab.tc') || '5+0';
 
 export async function render(main, params, ctx) {
-  ctx.title('Играть');
+  ctx.title(tr('Играть'));
   let rated = localStorage.getItem('chesslab.rated') !== '0';
   const tcGrid = h('div', { class: 'tc-grid' });
   const renderTc = () => fill(tcGrid, TIME_CONTROLS.map(([tc, kind]) =>
@@ -20,18 +21,18 @@ export async function render(main, params, ctx) {
   renderTc();
 
   const playCard = h('section', { class: 'play-card' },
-    h('h2', {}, icon('bolt'), 'Быстрая игра'),
+    h('h2', {}, icon('bolt'), tr('Быстрая игра')),
     tcGrid,
     h('div', { style: { marginTop: '10px' } },
-      toggle('Рейтинговая', rated, (v) => { rated = v; localStorage.setItem('chesslab.rated', v ? '1' : '0'); })),
+      toggle(tr('Рейтинговая'), rated, (v) => { rated = v; localStorage.setItem('chesslab.rated', v ? '1' : '0'); })),
     h('button', { class: 'btn btn-primary btn-big btn-block', style: { marginTop: '8px' }, onclick: () => seek(ctx, lastTc, rated) },
-      icon('tab-play'), 'Играть'));
+      icon('tab-play'), tr('Играть')));
 
   const quick = h('div', { class: 'quick-cards' },
-    quickCard('qc-blue', 'bot', 'С ботом', 'Уровни от новичка до Stockfish', () => { location.hash = '#/bots'; }),
-    quickCard('qc-gold', 'tab-puzzle', 'Задачи', 'Тактика каждый день', () => { location.hash = '#/puzzles'; }),
-    quickCard('qc-green', 'users', 'С другом', 'Вызов по имени', () => friendDialog()),
-    quickCard('qc-red', 'tab-analysis', 'Разбор', 'Анализ партий и PGN', () => { location.hash = '#/analysis'; }));
+    quickCard('qc-blue', 'bot', tr('С ботом'), tr('Уровни от новичка до Stockfish'), () => { location.hash = '#/bots'; }),
+    quickCard('qc-gold', 'tab-puzzle', tr('Задачи'), tr('Тактика каждый день'), () => { location.hash = '#/puzzles'; }),
+    quickCard('qc-green', 'users', tr('С другом'), tr('Вызов по имени'), () => friendDialog()),
+    quickCard('qc-red', 'tab-analysis', tr('Разбор'), tr('Анализ партий и PGN'), () => { location.hash = '#/analysis'; }));
 
   const gamesBox = h('div');
   const seeksBox = h('div');
@@ -41,7 +42,7 @@ export async function render(main, params, ctx) {
   const renderGames = () => {
     const games = myGames().filter((g) => g.status === 'started');
     if (!games.length) { gamesBox.replaceChildren(); return; }
-    fill(gamesBox, h('div', { class: 'section-title' }, 'Ваши партии'),
+    fill(gamesBox, h('div', { class: 'section-title' }, tr('Ваши партии')),
       h('div', { class: 'card list' }, games.map((g) => {
         const color = g.white.id === app.me.id ? 'white' : 'black';
         const opp = color === 'white' ? g.black : g.white;
@@ -50,22 +51,22 @@ export async function render(main, params, ctx) {
           h('div', { style: { width: '54px' } }, miniBoard(g.fen, { orientation: color })),
           h('div', { class: 'grow' }, h('div', { class: 'title' }, playerName(opp, { link: false })),
             h('div', { class: 'sub' }, tcLabel(g.tc))),
-          mine ? h('span', { class: 'chip chip-accent' }, 'Ваш ход') : h('span', { class: 'chip' }, 'Ход соперника'));
+          mine ? h('span', { class: 'chip chip-accent' }, tr('Ваш ход')) : h('span', { class: 'chip' }, tr('Ход соперника')));
       })));
   };
 
   const renderLobby = (lobby) => {
     const seeks = (lobby.seeks || []).filter((s) => !app.me || s.user.id !== app.me.id);
-    fill(seeksBox, seeks.length ? [h('div', { class: 'section-title' }, 'Открытые заявки'),
+    fill(seeksBox, seeks.length ? [h('div', { class: 'section-title' }, tr('Открытые заявки')),
       h('div', { class: 'card list' }, seeks.map((s) => h('div', { class: 'list-item clickable',
         onclick: () => acceptSeek(s) },
       avatar(s.user.name, { size: 'small' }),
       h('div', { class: 'grow' }, h('div', { class: 'title' }, `${s.user.name} (${s.user.rating}${s.user.provisional ? '?' : ''})`),
-        h('div', { class: 'sub' }, `${tcLabel(s.tc)} · ${s.rated ? 'рейтинговая' : 'товарищеская'}`)),
-      h('button', { class: 'btn btn-small btn-primary' }, 'Принять'))))] : null);
+        h('div', { class: 'sub' }, `${tcLabel(s.tc)} · ${s.rated ? tr('рейтинговая') : tr('товарищеская')}`)),
+      h('button', { class: 'btn btn-small btn-primary' }, tr('Принять')))))] : null);
     const live = lobby.live || [];
-    fill(liveBox, live.length ? [h('div', { class: 'row between' }, h('div', { class: 'section-title' }, 'Сейчас играют'),
-      h('a', { class: 'btn btn-ghost btn-small', href: '#/tv' }, 'Все')),
+    fill(liveBox, live.length ? [h('div', { class: 'row between' }, h('div', { class: 'section-title' }, tr('Сейчас играют')),
+      h('a', { class: 'btn btn-ghost btn-small', href: '#/tv' }, tr('Все'))),
     h('div', { class: 'tv-grid' }, live.slice(0, 4).map((g) => h('a', { class: 'tv-item', href: `#/game/${g.id}` },
       h('div', { class: 'names' }, h('span', {}, g.black.name), h('span', {}, g.black.rating || '')),
       miniBoard(g.fen, { lastMove: g.lastMove }),
@@ -87,15 +88,15 @@ function quickCard(cls, ic, title, text, onclick) {
 
 function needLogin() {
   if (app.me) return false;
-  toast('Сначала войдите или зарегистрируйтесь', {
-    actions: [['Войти', () => { location.hash = '#/login'; }, 'btn-primary']],
+  toast(tr('Сначала войдите или зарегистрируйтесь'), {
+    actions: [[tr('Войти'), () => { location.hash = '#/login'; }, 'btn-primary']],
   });
   return true;
 }
 
 async function seek(ctx, tc, rated) {
   if (needLogin()) return;
-  if (app.me.bot) { toast('Бот-аккаунты играют в арене, а не в общем лобби'); return; }
+  if (app.me.bot) { toast(tr('Бот-аккаунты играют в арене, а не в общем лобби')); return; }
   try {
     const res = await app.socket.request({ t: 'seek', tc, rated });
     const started = Date.now();
@@ -108,9 +109,9 @@ async function seek(ctx, tc, rated) {
     const off = app.socket.on('gameStart', () => { if (close) close(); });
     close = sheet(null, h('div', { class: 'searching' },
       h('div', { class: 'pulse' }, icon('search')),
-      h('h3', {}, 'Ищем соперника'),
-      h('div', { class: 'muted' }, `${tc} · ${rated ? 'рейтинговая' : 'товарищеская'}`), timer),
-    [['Отменить', () => app.socket.send({ t: 'cancelSeek', seek: res.seek.id }), 'secondary']], {
+      h('h3', {}, tr('Ищем соперника')),
+      h('div', { class: 'muted' }, `${tc} · ${rated ? tr('рейтинговая') : tr('товарищеская')}`), timer),
+    [[tr('Отменить'), () => app.socket.send({ t: 'cancelSeek', seek: res.seek.id }), 'secondary']], {
       onclose: () => { clearInterval(tick); off(); },
     });
   } catch (err) {
@@ -126,7 +127,7 @@ async function acceptSeek(s) {
 export function friendDialog(name = '') {
   if (needLogin()) return;
   let tc = '10+0', color = 'random', rated = false;
-  const input = h('input', { type: 'search', placeholder: 'Имя игрока', value: name, autocomplete: 'off' });
+  const input = h('input', { type: 'search', placeholder: tr('Имя игрока'), value: name, autocomplete: 'off' });
   const suggestions = h('div', { class: 'list' });
   input.addEventListener('input', async () => {
     const q = input.value.trim();
@@ -137,19 +138,19 @@ export function friendDialog(name = '') {
         avatar(u.name, { bot: u.bot, size: 'small' }), h('div', { class: 'grow title' }, u.name),
         u.online ? h('span', { class: 'online-dot' }) : null)));
   });
-  sheet('Вызов на партию', h('div', { class: 'form' },
+  sheet(tr('Вызов на партию'), h('div', { class: 'form' },
     input, suggestions,
-    h('label', { class: 'field' }, 'Контроль времени',
+    h('label', { class: 'field' }, tr('Контроль времени'),
       segmented([['3+2', '3+2'], ['5+3', '5+3'], ['10+0', '10+0'], ['15+10', '15+10'], ['-', '∞']], tc, (v) => { tc = v; })),
-    h('label', { class: 'field' }, 'Мой цвет',
-      segmented([['white', 'Белые'], ['random', 'Любой'], ['black', 'Чёрные']], color, (v) => { color = v; })),
-    toggle('Рейтинговая', rated, (v) => { rated = v; })),
-  [['Вызвать', async () => {
+    h('label', { class: 'field' }, tr('Мой цвет'),
+      segmented([['white', tr('Белые')], ['random', tr('Любой')], ['black', tr('Чёрные')]], color, (v) => { color = v; })),
+    toggle(tr('Рейтинговая'), rated, (v) => { rated = v; })),
+  [[tr('Вызвать'), async () => {
     const to = input.value.trim();
     if (!to) return false;
     try {
       await app.socket.request({ t: 'challenge', to, tc: tc === '-' ? null : tc, color, rated });
-      toast(`Вызов отправлен: ${to}`, { kind: 'success' });
+      toast(tr('Вызов отправлен: {to}', { to }), { kind: 'success' });
       return true;
     } catch (err) {
       toast(err.message, { kind: 'error' });

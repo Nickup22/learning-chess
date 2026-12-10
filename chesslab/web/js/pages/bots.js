@@ -5,6 +5,7 @@ import { api } from '../net.js';
 import { pieceURL } from '../pieces.js';
 import { app } from '../state.js';
 import { avatar, empty, fill, h, segmented, sheet, spinner, toast, toggle } from '../ui.js';
+import { plural, tr } from '../i18n.js';
 
 const PREF = 'chesslab.botprefs';
 
@@ -13,17 +14,17 @@ function prefs() {
 }
 
 export async function render(main, params, ctx) {
-  ctx.title('Игра с ботом', { back: true });
+  ctx.title(tr('Игра с ботом'), { back: true });
   main.append(spinner());
   const bots = await api('GET', '/api/bots');
   const hosted = bots.filter((b) => b.hosted);
   const others = bots.filter((b) => !b.hosted);
   fill(main,
-    h('p', { class: 'muted' }, 'Боты не обижаются на отмену хода и подсказки. В товарищеских партиях можно включить помощь.'),
+    h('p', { class: 'muted' }, tr('Боты не обижаются на отмену хода и подсказки. В товарищеских партиях можно включить помощь.')),
     hosted.length ? h('div', { class: 'bot-list' }, hosted.map((b) => botCard(b))) : null,
-    others.length ? [h('div', { class: 'section-title' }, 'Подключённые движки'),
+    others.length ? [h('div', { class: 'section-title' }, tr('Подключённые движки')),
       h('div', { class: 'bot-list' }, others.map((b) => botCard(b)))] : null,
-    !bots.length ? empty('bot', 'Ботов пока нет', 'Администратор может включить встроенных ботов при запуске сервера.') : null);
+    !bots.length ? empty('bot', tr('Ботов пока нет'), tr('Администратор может включить встроенных ботов при запуске сервера.')) : null);
 }
 
 function botCard(bot) {
@@ -31,9 +32,9 @@ function botCard(bot) {
   return h('button', { class: 'bot-card', type: 'button', onclick: () => openBot(bot) },
     avatar(bot.name, { bot: true, size: 'large' }),
     h('div', { class: 'grow' },
-      h('div', { class: 'row' }, h('b', {}, bot.name), bot.online ? h('span', { class: 'online-dot' }) : h('span', { class: 'chip' }, 'не в сети')),
-      h('p', {}, bot.bio || ''),
-      levels > 1 ? h('span', { class: 'chip chip-profile' }, `${levels} уровней`) : null),
+      h('div', { class: 'row' }, h('b', {}, bot.name), bot.online ? h('span', { class: 'online-dot' }) : h('span', { class: 'chip' }, tr('не в сети'))),
+      h('p', {}, tr(bot.bio || '')),
+      levels > 1 ? h('span', { class: 'chip chip-profile' }, tr(plural(levels, '{levels} уровень', '{levels} уровня', '{levels} уровней'), { levels })) : null),
     icon('next'));
 }
 
@@ -48,7 +49,7 @@ function profileRating(p) {
 
 function openBot(bot) {
   if (!app.me) {
-    toast('Сначала войдите или зарегистрируйтесь', { actions: [['Войти', () => { location.hash = '#/login'; }, 'btn-primary']] });
+    toast(tr('Сначала войдите или зарегистрируйтесь'), { actions: [[tr('Войти'), () => { location.hash = '#/login'; }, 'btn-primary']] });
     return;
   }
   const saved = prefs()[bot.name] || {};
@@ -66,7 +67,7 @@ function openBot(bot) {
     onclick: () => { profile = p.id; renderLevels(); },
   },
   h('span', { class: 'lvl-num' }, /^\d+$/.test(p.id) ? p.id : String(i + 1)),
-  h('div', { class: 'grow' }, h('b', {}, p.name), p.description ? h('small', {}, p.description) : null),
+  h('div', { class: 'grow' }, h('b', {}, tr(p.name)), p.description ? h('small', {}, tr(p.description)) : null),
   h('span', { class: 'lvl-rating' }, profileRating(p)))));
   renderLevels();
   requestAnimationFrame(() => {
@@ -84,22 +85,22 @@ function openBot(bot) {
   const ratedBox = h('div');
   const assistsBox = h('div');
   const renderToggles = () => {
-    fill(ratedBox, tc !== '-' ? toggle('Рейтинговая', rated, (v) => { rated = v; renderToggles(); }, 'Без подсказок и отмены ходов') : null);
-    fill(assistsBox, !rated ? toggle('Помощь', assists, (v) => { assists = v; }, 'Подсказка, угрозы, отмена хода, оценка ходов') : null);
+    fill(ratedBox, tc !== '-' ? toggle(tr('Рейтинговая'), rated, (v) => { rated = v; renderToggles(); }, tr('Без подсказок и отмены ходов')) : null);
+    fill(assistsBox, !rated ? toggle(tr('Помощь'), assists, (v) => { assists = v; }, tr('Подсказка, угрозы, отмена хода, оценка ходов')) : null);
   };
   renderToggles();
 
   sheet(bot.name, h('div', { class: 'form' },
-    profiles.length > 1 ? h('label', { class: 'field' }, 'Уровень', levelList) : null,
-    h('label', { class: 'field' }, 'Играю за', colorPick),
-    h('label', { class: 'field' }, 'Время',
-      segmented([['-', 'Без часов'], ['5+3', '5+3'], ['10+5', '10+5'], ['15+10', '15+10']], tc, (v) => {
+    profiles.length > 1 ? h('label', { class: 'field' }, tr('Уровень'), levelList) : null,
+    h('label', { class: 'field' }, tr('Играю за'), colorPick),
+    h('label', { class: 'field' }, tr('Время'),
+      segmented([['-', tr('Без часов')], ['5+3', '5+3'], ['10+5', '10+5'], ['15+10', '15+10']], tc, (v) => {
         tc = v;
         if (tc === '-') rated = false;
         renderToggles();
       })),
     ratedBox, assistsBox),
-  [['Играть', async () => {
+  [[tr('Играть'), async () => {
     const all = prefs();
     all[bot.name] = { profile, color, tc, assists };
     localStorage.setItem(PREF, JSON.stringify(all));

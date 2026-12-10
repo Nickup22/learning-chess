@@ -6,12 +6,13 @@ import { icon } from '../icons.js';
 import { api } from '../net.js';
 import { PIECE_SETS, pieceSet, pieceURL } from '../pieces.js';
 import { app, BOARD_THEMES, settings } from '../state.js';
-import { confirmSheet, fill, h, segmented, sheet, timeAgo, toast, toggle } from '../ui.js';
+import { confirmSheet, fill, h, languageChoice, segmented, sheet, timeAgo, toast, toggle } from '../ui.js';
+import { tr } from '../i18n.js';
 
 const PREVIEW = 'r1bqkb1r/pppp1ppp/2n2n2/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4';
 
 export async function render(main, params, ctx) {
-  ctx.title('Настройки', { back: true });
+  ctx.title(tr('Настройки'), { back: true });
   const swatches = h('div', { class: 'theme-swatches' });
   const preview = h('div', { style: { maxWidth: '260px' } });
   const renderThemes = () => {
@@ -34,21 +35,22 @@ export async function render(main, params, ctx) {
   renderSets();
   const set = (key) => (v) => settings.set(key, v);
   main.append(
-    h('div', { class: 'card stack' }, h('h2', {}, 'Доска'), swatches, h('h3', {}, 'Фигуры'), sets, preview,
-      toggle('Координаты на доске', settings.get('coords'), set('coords')),
-      toggle('Показывать возможные ходы', settings.get('legalDots'), set('legalDots')),
-      toggle('Всегда превращать пешку в ферзя', settings.get('autoQueen'), set('autoQueen'), 'Без меню выбора фигуры'),
-      h('label', { class: 'field' }, 'Анимация ходов',
-        segmented([[0, 'Нет'], [120, 'Быстро'], [200, 'Обычно'], [320, 'Плавно']], settings.get('animation'), set('animation')))),
-    h('div', { class: 'card stack' }, h('h2', {}, 'Игра'),
-      toggle('Звуки', settings.get('sound'), set('sound')),
-      toggle('Премувы', settings.get('premoves'), set('premoves'),
-        'Ход заранее, пока думает соперник: сыграется сразу после его хода, если будет возможен'),
-      toggle('Подтверждать сдачу', settings.get('confirmResign'), set('confirmResign')),
-      toggle('Шкала оценки в партиях с ботами', settings.get('assistEval'), set('assistEval'), 'Только в товарищеских партиях с помощью'),
-      toggle('Оценивать мои ходы в партиях с ботами', settings.get('assistReview'), set('assistReview'), 'Значок «лучший», «неточность», «зевок» сразу после хода')),
-    h('div', { class: 'card stack' }, h('h2', {}, 'Приложение'),
-      h('button', { class: 'btn btn-secondary', onclick: installHelp }, icon('install'), 'Установить на главный экран')),
+    h('div', { class: 'card stack' }, h('h2', {}, tr('Доска')), swatches, h('h3', {}, tr('Фигуры')), sets, preview,
+      toggle(tr('Координаты на доске'), settings.get('coords'), set('coords')),
+      toggle(tr('Показывать возможные ходы'), settings.get('legalDots'), set('legalDots')),
+      toggle(tr('Всегда превращать пешку в ферзя'), settings.get('autoQueen'), set('autoQueen'), tr('Без меню выбора фигуры')),
+      h('label', { class: 'field' }, tr('Анимация ходов'),
+        segmented([[0, tr('Нет')], [120, tr('Быстро')], [200, tr('Обычно')], [320, tr('Плавно')]], settings.get('animation'), set('animation')))),
+    h('div', { class: 'card stack' }, h('h2', {}, tr('Игра')),
+      toggle(tr('Звуки'), settings.get('sound'), set('sound')),
+      toggle(tr('Премувы'), settings.get('premoves'), set('premoves'),
+        tr('Ход заранее, пока думает соперник: сыграется сразу после его хода, если будет возможен')),
+      toggle(tr('Подтверждать сдачу'), settings.get('confirmResign'), set('confirmResign')),
+      toggle(tr('Шкала оценки в партиях с ботами'), settings.get('assistEval'), set('assistEval'), tr('Только в товарищеских партиях с помощью')),
+      toggle(tr('Оценивать мои ходы в партиях с ботами'), settings.get('assistReview'), set('assistReview'), tr('Значок «лучший», «неточность», «зевок» сразу после хода'))),
+    h('div', { class: 'card stack' }, h('h2', {}, tr('Приложение')),
+      h('label', { class: 'field' }, tr('Язык'), languageChoice()),
+      h('button', { class: 'btn btn-secondary', onclick: installHelp }, icon('install'), tr('Установить на главный экран'))),
     app.me ? await accountSection() : null);
 }
 
@@ -61,54 +63,54 @@ async function accountSection() {
     const tokens = await api('GET', '/api/tokens').catch(() => []);
     fill(tokensBox, tokens.length ? tokens.map((t) => h('div', { class: 'list-item' }, icon('key'),
       h('div', { class: 'grow' }, h('div', { class: 'title' }, t.name), h('div', { class: 'sub' },
-        `создан ${timeAgo(t.createdAt)}${t.lastUsed ? ` · использовался ${timeAgo(t.lastUsed)}` : ''}`)),
+        t.lastUsed ? tr('создан {created} · использовался {used}', { created: timeAgo(t.createdAt), used: timeAgo(t.lastUsed) }) : tr('создан {created}', { created: timeAgo(t.createdAt) }))),
       h('button', { class: 'btn btn-ghost btn-small', onclick: async () => {
-        if (!(await confirmSheet('Удалить токен?', 'Программы с этим токеном потеряют доступ.', 'Удалить'))) return;
+        if (!(await confirmSheet(tr('Удалить токен?'), tr('Программы с этим токеном потеряют доступ.'), tr('Удалить')))) return;
         await api('DELETE', `/api/tokens/${t.id}`);
         loadTokens();
-      } }, icon('trash')))) : h('p', { class: 'faint' }, 'Токенов нет.'));
+      } }, icon('trash')))) : h('p', { class: 'faint' }, tr('Токенов нет.')));
   };
   loadTokens();
   const newToken = async () => {
-    const name = h('input', { type: 'text', placeholder: 'Название, например «мой движок»', maxlength: '60' });
-    sheet('Новый токен', h('div', { class: 'form' }, name,
-      h('p', { class: 'faint', style: { fontSize: '.85rem' } }, 'Токен даёт программе доступ к вашему аккаунту через API. Храните его как пароль.')),
-    [['Создать', async () => {
+    const name = h('input', { type: 'text', placeholder: tr('Название, например «мой движок»'), maxlength: '60' });
+    sheet(tr('Новый токен'), h('div', { class: 'form' }, name,
+      h('p', { class: 'faint', style: { fontSize: '.85rem' } }, tr('Токен даёт программе доступ к вашему аккаунту через API. Храните его как пароль.'))),
+    [[tr('Создать'), async () => {
       const res = await api('POST', '/api/tokens', { name: name.value });
       loadTokens();
       showToken(res.token);
       return true;
     }, 'primary']]);
   };
-  return h('div', { class: 'card stack' }, h('h2', {}, 'Аккаунт'),
-    h('label', { class: 'field' }, 'О себе', bio),
+  return h('div', { class: 'card stack' }, h('h2', {}, tr('Аккаунт')),
+    h('label', { class: 'field' }, tr('О себе'), bio),
     h('div', { class: 'row' }, h('button', { class: 'btn btn-secondary', onclick: async () => {
       await api('POST', '/api/account/profile', { bio: bio.value });
       await refreshMe();
-      toast('Сохранено', { kind: 'success' });
-    } }, 'Сохранить')),
-    h('h3', { style: { marginTop: '8px' } }, 'Токены для программ'),
-    h('p', { class: 'muted', style: { margin: '0' } }, 'Нужны, чтобы подключить своего бота или движок. ',
-      h('a', { href: '#/developers', style: { color: 'var(--accent)', fontWeight: '800' } }, 'Как подключить')),
+      toast(tr('Сохранено'), { kind: 'success' });
+    } }, tr('Сохранить'))),
+    h('h3', { style: { marginTop: '8px' } }, tr('Токены для программ')),
+    h('p', { class: 'muted', style: { margin: '0' } }, tr('Нужны, чтобы подключить своего бота или движок. '),
+      h('a', { href: '#/developers', style: { color: 'var(--accent)', fontWeight: '800' } }, tr('Как подключить'))),
     tokensBox,
-    h('div', { class: 'row' }, h('button', { class: 'btn btn-secondary', onclick: newToken }, icon('plus'), 'Новый токен')),
-    me.bot ? h('p', { class: 'chip chip-profile', style: { alignSelf: 'flex-start' } }, 'Это бот-аккаунт') :
-      h('div', { class: 'stack', style: { gap: '6px' } }, h('h3', { style: { marginTop: '8px' } }, 'Аккаунт для бота'),
-        h('p', { class: 'muted', style: { margin: '0' } }, 'Чтобы подключить свой движок, зарегистрируйте для него отдельный аккаунт и сделайте его ботом. Это возможно, пока на аккаунте нет партий, и обратно не отменяется.'),
+    h('div', { class: 'row' }, h('button', { class: 'btn btn-secondary', onclick: newToken }, icon('plus'), tr('Новый токен'))),
+    me.bot ? h('p', { class: 'chip chip-profile', style: { alignSelf: 'flex-start' } }, tr('Это бот-аккаунт')) :
+      h('div', { class: 'stack', style: { gap: '6px' } }, h('h3', { style: { marginTop: '8px' } }, tr('Аккаунт для бота')),
+        h('p', { class: 'muted', style: { margin: '0' } }, tr('Чтобы подключить свой движок, зарегистрируйте для него отдельный аккаунт и сделайте его ботом. Это возможно, пока на аккаунте нет партий, и обратно не отменяется.')),
         h('div', { class: 'row' }, h('button', { class: 'btn btn-ghost', onclick: async () => {
-          if (!(await confirmSheet('Сделать этот аккаунт ботом?', 'Бот-аккаунт играет только через API и не может играть с сайта. Это нельзя отменить.', 'Сделать ботом'))) return;
-          try { await api('POST', '/api/account/bot', {}); await refreshMe(); toast('Теперь это бот-аккаунт', { kind: 'success' }); location.reload(); } catch (err) { toast(err.message, { kind: 'error' }); }
-        } }, icon('bot'), 'Сделать аккаунтом бота'))),
-    h('div', { class: 'row' }, h('button', { class: 'btn btn-ghost', onclick: logout }, icon('logout'), 'Выйти')));
+          if (!(await confirmSheet(tr('Сделать этот аккаунт ботом?'), tr('Бот-аккаунт играет только через API и не может играть с сайта. Это нельзя отменить.'), tr('Сделать ботом')))) return;
+          try { await api('POST', '/api/account/bot', {}); await refreshMe(); toast(tr('Теперь это бот-аккаунт'), { kind: 'success' }); location.reload(); } catch (err) { toast(err.message, { kind: 'error' }); }
+        } }, icon('bot'), tr('Сделать аккаунтом бота')))),
+    h('div', { class: 'row' }, h('button', { class: 'btn btn-ghost', onclick: logout }, icon('logout'), tr('Выйти'))));
 }
 
 export function showToken(token) {
   const field = h('input', { type: 'text', value: token, readonly: true });
-  sheet('Токен создан', h('div', { class: 'form' },
-    h('p', { class: 'muted' }, 'Скопируйте его сейчас: потом посмотреть токен будет нельзя, только создать новый.'),
+  sheet(tr('Токен создан'), h('div', { class: 'form' },
+    h('p', { class: 'muted' }, tr('Скопируйте его сейчас: потом посмотреть токен будет нельзя, только создать новый.')),
     field,
     h('button', { class: 'btn btn-secondary', onclick: async () => {
       field.select();
-      try { await navigator.clipboard.writeText(token); toast('Скопировано', { kind: 'success' }); } catch { document.execCommand('copy'); }
-    } }, icon('copy'), 'Скопировать')));
+      try { await navigator.clipboard.writeText(token); toast(tr('Скопировано'), { kind: 'success' }); } catch { document.execCommand('copy'); }
+    } }, icon('copy'), tr('Скопировать'))));
 }

@@ -1,3 +1,4 @@
+import { tr } from './i18n.js';
 // Talking to the server: REST helper and a reconnecting WebSocket with request/response support.
 
 export async function api(method, path, body) {
@@ -11,7 +12,7 @@ export async function api(method, path, body) {
   const text = await res.text();
   try { data = text ? JSON.parse(text) : null; } catch { data = text; }
   if (!res.ok) {
-    const err = new Error((data && data.error) || res.statusText);
+    const err = new Error(tr((data && data.error) || res.statusText));
     err.status = res.status;
     err.code = data && data.code;
     throw err;
@@ -50,7 +51,7 @@ export class Socket {
         this.pending.delete(msg.re);
         clearTimeout(timer);
         if (msg.t === 'error') {
-          const err = new Error(msg.message);
+          const err = new Error(tr(msg.message));
           err.code = msg.code;
           reject(err);
         } else {
@@ -88,7 +89,7 @@ export class Socket {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
-        reject(new Error('нет ответа от сервера'));
+        reject(new Error(tr('нет ответа от сервера')));
       }, timeout);
       this.pending.set(id, { resolve, reject, timer });
       this.send({ ...msg, id });

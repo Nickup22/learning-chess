@@ -2,6 +2,7 @@
 
 import { icon } from './icons.js';
 import { app } from './state.js';
+import { LANGUAGES, lang, localeTag, setLanguage, tr } from './i18n.js';
 
 export function h(tag, attrs = {}, ...children) {
   const el = document.createElement(tag);
@@ -82,7 +83,7 @@ export function sheet(title, body, buttons = [], { onclose = null, cls = '' } = 
     h('div', { class: 'sheet ' + cls, role: 'dialog', 'aria-modal': 'true' },
       h('div', { class: 'sheet-grip' }),
       title ? h('div', { class: 'sheet-head' }, h('h3', {}, title),
-        h('button', { class: 'icon-btn', onclick: close, 'aria-label': 'Закрыть' }, icon('close'))) : null,
+        h('button', { class: 'icon-btn', onclick: close, 'aria-label': tr('Закрыть') }, icon('close'))) : null,
       h('div', { class: 'sheet-body' }, body),
       buttons.length ? h('div', { class: 'sheet-buttons' }, buttons.map(([label, fn, kind]) =>
         h('button', { class: `btn btn-${kind || 'secondary'}`, type: 'button',
@@ -97,7 +98,7 @@ export function confirmSheet(title, text, okLabel, kind = 'danger') {
   return new Promise((resolve) => {
     let answered = false;
     sheet(title, h('p', { class: 'muted' }, text), [
-      ['Отмена', () => { answered = true; resolve(false); }, 'secondary'],
+      [tr('Отмена'), () => { answered = true; resolve(false); }, 'secondary'],
       [okLabel, () => { answered = true; resolve(true); }, kind],
     ], { onclose: () => { if (!answered) resolve(false); } });
   });
@@ -150,24 +151,24 @@ export function winPercent(score) {
 }
 
 export const PERF_NAMES = {
-  bullet: 'Пуля', blitz: 'Блиц', rapid: 'Рапид', classical: 'Классика', correspondence: 'Без часов', puzzle: 'Задачи',
+  bullet: tr('Пуля'), blitz: tr('Блиц'), rapid: tr('Рапид'), classical: tr('Классика'), correspondence: tr('Без часов'), puzzle: tr('Задачи'),
 };
 export const PERF_ICONS = {
   bullet: 'bullet', blitz: 'bolt', rapid: 'clock', classical: 'hourglass', correspondence: 'infinity', puzzle: 'puzzle',
 };
 
 export const STATUS_TEXT = {
-  started: 'Партия идёт', aborted: 'Партия прервана', mate: 'Мат', resign: 'Сдача', stalemate: 'Пат',
-  timeout: 'Время вышло', draw: 'Ничья по соглашению', repetition: 'Троекратное повторение',
-  fifty: 'Правило 50 ходов', insufficient: 'Недостаточно материала', imported: 'Импортированная партия',
+  started: tr('Партия идёт'), aborted: tr('Партия прервана'), mate: tr('Мат'), resign: tr('Сдача'), stalemate: tr('Пат'),
+  timeout: tr('Время вышло'), draw: tr('Ничья по соглашению'), repetition: tr('Троекратное повторение'),
+  fifty: tr('Правило 50 ходов'), insufficient: tr('Недостаточно материала'), imported: tr('Импортированная партия'),
 };
 
 export function resultText(game) {
-  if (game.status === 'aborted') return 'Партия прервана';
+  if (game.status === 'aborted') return tr('Партия прервана');
   const what = STATUS_TEXT[game.status] || game.status;
-  if (game.winner === 'white') return `${what} · победили белые`;
-  if (game.winner === 'black') return `${what} · победили чёрные`;
-  if (game.result === '1/2-1/2') return `${what} · ничья`;
+  if (game.winner === 'white') return tr('{what} · победили белые', { what });
+  if (game.winner === 'black') return tr('{what} · победили чёрные', { what });
+  if (game.result === '1/2-1/2') return tr('{what} · ничья', { what });
   return what;
 }
 
@@ -185,7 +186,7 @@ export function avatar(name, { bot = false, size = '' } = {}) {
 }
 
 export function profileChip(profile) {
-  return profile ? h('span', { class: 'chip chip-profile' }, profile.name) : null;
+  return profile ? h('span', { class: 'chip chip-profile' }, tr(profile.name)) : null;
 }
 
 export function playerName(p, { link = true } = {}) {
@@ -199,15 +200,15 @@ export function playerName(p, { link = true } = {}) {
 
 export function timeAgo(ms) {
   const s = Math.floor((Date.now() - ms) / 1000);
-  if (s < 60) return 'только что';
-  if (s < 3600) return `${Math.floor(s / 60)} мин назад`;
-  if (s < 86400) return `${Math.floor(s / 3600)} ч назад`;
-  if (s < 86400 * 7) return `${Math.floor(s / 86400)} дн назад`;
-  return new Date(ms).toLocaleDateString('ru-RU');
+  if (s < 60) return tr('только что');
+  if (s < 3600) return tr('{n} мин назад', { n: Math.floor(s / 60) });
+  if (s < 86400) return tr('{n} ч назад', { n: Math.floor(s / 3600) });
+  if (s < 86400 * 7) return tr('{n} дн назад', { n: Math.floor(s / 86400) });
+  return new Date(ms).toLocaleDateString(localeTag());
 }
 
 export function tcLabel(tc) {
-  return tc ? tc.name : 'без часов';
+  return tc ? tc.name : tr('без часов');
 }
 
 export function empty(iconName, title, text, action = null) {
@@ -220,30 +221,34 @@ export function spinner(text = '') {
 }
 
 export const TIME_CONTROLS = [
-  ['1+0', 'Пуля'], ['2+1', 'Пуля'], ['3+0', 'Блиц'], ['3+2', 'Блиц'], ['5+0', 'Блиц'], ['5+3', 'Блиц'],
-  ['10+0', 'Рапид'], ['15+10', 'Рапид'], ['30+0', 'Классика'],
+  ['1+0', tr('Пуля')], ['2+1', tr('Пуля')], ['3+0', tr('Блиц')], ['3+2', tr('Блиц')], ['5+0', tr('Блиц')], ['5+3', tr('Блиц')],
+  ['10+0', tr('Рапид')], ['15+10', tr('Рапид')], ['30+0', tr('Классика')],
 ];
 
-export function plural(n, one, few, many) {
-  const m10 = n % 10, m100 = n % 100;
-  if (m10 === 1 && m100 !== 11) return one;
-  if (m10 >= 2 && m10 <= 4 && (m100 < 10 || m100 >= 20)) return few;
-  return many;
+// The language as a sheet: picking one reloads the page in that language.
+export function languageSheet() {
+  sheet(tr('Язык'), null, LANGUAGES.map(([code, name]) =>
+    [name, () => setLanguage(code), code === lang() ? 'primary' : 'secondary']));
+}
+
+// The language as a row of three choices, for menus and settings.
+export function languageChoice() {
+  return segmented(LANGUAGES, lang(), (code) => setLanguage(code));
 }
 
 // Main sections, for the menu of full-screen pages.
 export function navSheet() {
   const links = [
-    ['#/', 'tab-play', 'Играть'], ['#/bots', 'bot', 'Игра с ботом'], ['#/puzzles', 'tab-puzzle', 'Задачи'],
-    ['#/analysis', 'tab-analysis', 'Разбор и анализ'], ['#/arena', 'tab-arena', 'Арена движков'], ['#/tv', 'tv', 'Смотреть'],
-    ['#/top', 'crown', 'Рейтинг'], ['#/messages', 'mail', 'Сообщения'],
-    app.me ? [`#/@/${encodeURIComponent(app.me.name)}`, 'user', 'Мой профиль'] : ['#/login', 'user', 'Войти'],
-    ['#/settings', 'settings', 'Настройки'],
+    ['#/', 'tab-play', tr('Играть')], ['#/bots', 'bot', tr('Игра с ботом')], ['#/puzzles', 'tab-puzzle', tr('Задачи')],
+    ['#/analysis', 'tab-analysis', tr('Разбор и анализ')], ['#/arena', 'tab-arena', tr('Арена движков')], ['#/tv', 'tv', tr('Смотреть')],
+    ['#/top', 'crown', tr('Рейтинг')], ['#/messages', 'mail', tr('Сообщения')],
+    app.me ? [`#/@/${encodeURIComponent(app.me.name)}`, 'user', tr('Мой профиль')] : ['#/login', 'user', tr('Войти')],
+    ['#/settings', 'settings', tr('Настройки')],
   ];
-  if (app.me && app.me.admin) links.push(['#/admin', 'shield', 'Сервер']);
+  if (app.me && app.me.admin) links.push(['#/admin', 'shield', tr('Сервер')]);
   let close = null;
-  close = sheet('Меню', h('div', { class: 'menu-grid' }, links.map(([href, ic, label]) =>
-    h('a', { class: 'menu-tile', href, onclick: () => close() }, icon(ic), h('span', {}, label)))));
+  close = sheet(tr('Меню'), h('div', { class: 'stack' }, h('div', { class: 'menu-grid' }, links.map(([href, ic, label]) =>
+    h('a', { class: 'menu-tile', href, onclick: () => close() }, icon(ic), h('span', {}, label)))), languageChoice()));
 }
 
 export function goBack() {
@@ -256,10 +261,10 @@ export function goBack() {
 export function pageTop(title, extra = []) {
   const titleEl = h('div', { class: 'page-title' }, title);
   const el = h('div', { class: 'game-top' },
-    h('button', { class: 'icon-btn', 'aria-label': 'Назад', onclick: goBack }, icon('back')),
+    h('button', { class: 'icon-btn', 'aria-label': tr('Назад'), onclick: goBack }, icon('back')),
     titleEl, extra,
-    h('a', { class: 'icon-btn', href: '#/', 'aria-label': 'Домой' }, icon('home')),
-    h('button', { class: 'icon-btn', 'aria-label': 'Меню', onclick: navSheet }, icon('menu')));
+    h('a', { class: 'icon-btn', href: '#/', 'aria-label': tr('Домой') }, icon('home')),
+    h('button', { class: 'icon-btn', 'aria-label': tr('Меню'), onclick: navSheet }, icon('menu')));
   el.setTitle = (text) => { titleEl.textContent = text; };
   return el;
 }

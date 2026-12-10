@@ -9,14 +9,15 @@ import { gameRow } from './profile.js';
 import { sound } from '../sound.js';
 import { app } from '../state.js';
 import {
-  avatar, empty, fill, formatScore, h, pageTop, plural, resultText, sheet, spinner, timeAgo, toast, winPercent,
+  avatar, empty, fill, formatScore, h, pageTop, resultText, sheet, spinner, timeAgo, toast, winPercent,
 } from '../ui.js';
+import { plural, tr } from '../i18n.js';
 
 const QUIET = new Set(['best', 'book', 'forced', 'brilliant', 'great', 'excellent']);
 
 export async function render(main, [gameId], ctx) {
   ctx.immersive(true);
-  ctx.title(gameId ? 'Разбор партии' : 'Анализ', { back: true });
+  ctx.title(gameId ? tr('Разбор партии') : tr('Анализ'), { back: true });
 
   let game = null;                    // stored game (review mode)
   let analysis = null;
@@ -32,8 +33,8 @@ export async function render(main, [gameId], ctx) {
 
   // -- layout
   const root = h('div', { class: 'game' });
-  const topBar = pageTop(gameId ? 'Разбор партии' : 'Анализ', [
-    h('button', { class: 'icon-btn', 'aria-label': 'Перевернуть доску', onclick: () => { board.flip(); renderEvalBar(); renderBars(); } }, icon('flip'))]);
+  const topBar = pageTop(gameId ? tr('Разбор партии') : tr('Анализ'), [
+    h('button', { class: 'icon-btn', 'aria-label': tr('Перевернуть доску'), onclick: () => { board.flip(); renderEvalBar(); renderBars(); } }, icon('flip'))]);
   const barTop = h('div', { class: 'player-bar' });
   const barBottom = h('div', { class: 'player-bar' });
   const evalBar = h('div', { class: 'eval-bar' }, h('div', { class: 'white-part' }), h('div', { class: 'eval-text' }));
@@ -41,10 +42,10 @@ export async function render(main, [gameId], ctx) {
   const coach = h('div', { class: 'coach hidden' });
   const variationBar = h('div', { class: 'hidden' });
   const navBar = h('div', { class: 'nav-bar' },
-    h('button', { class: 'btn btn-secondary', 'aria-label': 'В начало', onclick: () => go(0) }, icon('first')),
-    h('button', { class: 'btn btn-secondary', 'aria-label': 'Назад', onclick: () => stepBy(-1) }, icon('back')),
-    h('button', { class: 'btn btn-secondary', 'aria-label': 'Вперёд', onclick: () => stepBy(1) }, icon('next')),
-    h('button', { class: 'btn btn-secondary', 'aria-label': 'В конец', onclick: () => go(line.moves.length) }, icon('last')));
+    h('button', { class: 'btn btn-secondary', 'aria-label': tr('В начало'), onclick: () => go(0) }, icon('first')),
+    h('button', { class: 'btn btn-secondary', 'aria-label': tr('Назад'), onclick: () => stepBy(-1) }, icon('back')),
+    h('button', { class: 'btn btn-secondary', 'aria-label': tr('Вперёд'), onclick: () => stepBy(1) }, icon('next')),
+    h('button', { class: 'btn btn-secondary', 'aria-label': tr('В конец'), onclick: () => go(line.moves.length) }, icon('last')));
   const movesBox = h('div', { class: 'moves-strip' });
   const engineBox = h('div', { class: 'engine-lines' });
   const reviewBox = h('div', { class: 'stack' });
@@ -145,11 +146,11 @@ export async function render(main, [gameId], ctx) {
     variationBar.style.background = 'var(--surface-2)';
     variationBar.style.color = 'var(--text)';
     fill(variationBar, icon('analysis'),
-      h('span', { class: 'grow' }, 'Свой вариант: ', variation.san.map((s, i) => h('span', {
+      h('span', { class: 'grow' }, tr('Свой вариант: '), variation.san.map((s, i) => h('span', {
         class: 'mv' + (vcursor === i + 1 ? ' current' : ''), style: { cursor: 'pointer', padding: '0 4px' },
         onclick: () => { vcursor = i + 1; renderPosition(); },
       }, s))),
-      h('button', { class: 'btn btn-small btn-secondary', onclick: () => { variation = null; renderPosition(); } }, 'К партии'));
+      h('button', { class: 'btn btn-small btn-secondary', onclick: () => { variation = null; renderPosition(); } }, tr('К партии')));
   }
 
   function renderMoves() {
@@ -162,7 +163,7 @@ export async function render(main, [gameId], ctx) {
         sanNode(san, black ? 'black' : 'white'),
         info && info.class && !['best', 'good', 'excellent', 'book', 'forced'].includes(info.class) ? classBadge(info.class) : null));
     });
-    if (!items.length) items.push(h('span', { class: 'faint', style: { padding: '4px 8px' } }, 'Сделайте ход на доске или загрузите партию'));
+    if (!items.length) items.push(h('span', { class: 'faint', style: { padding: '4px 8px' } }, tr('Сделайте ход на доске или загрузите партию')));
     fill(movesBox, items);
     const cur = movesBox.querySelector('.mv.current');
     if (cur) cur.scrollIntoView({ block: 'nearest', inline: 'center' });
@@ -192,13 +193,13 @@ export async function render(main, [gameId], ctx) {
     const bottom = board.orientation;
     const top = bottom === 'white' ? 'black' : 'white';
     for (const [el, color] of [[barTop, top], [barBottom, bottom]]) {
-      const p = game ? game[color] : { name: color === 'white' ? 'Белые' : 'Чёрные' };
+      const p = game ? game[color] : { name: color === 'white' ? tr('Белые') : tr('Чёрные') };
       const acc = analysis && analysis.summary && analysis.summary[color] ? analysis.summary[color].accuracy : null;
       fill(el, avatar(p.name, { bot: !!(p.profile || p.bot), size: 'small' }),
         h('div', { class: 'who' }, h('span', { class: 'player-name' }, p.name,
           p.rating ? h('span', { class: 'rating' }, String(p.rating)) : null,
-          p.profile ? h('span', { class: 'chip chip-profile' }, p.profile.name) : null)),
-        acc !== null && acc !== undefined ? h('span', { class: 'chip chip-accent' }, `точность ${acc}`) : null);
+          p.profile ? h('span', { class: 'chip chip-profile' }, tr(p.profile.name)) : null)),
+        acc !== null && acc !== undefined ? h('span', { class: 'chip chip-accent' }, tr('точность {acc}', { acc })) : null);
     }
   }
 
@@ -206,7 +207,7 @@ export async function render(main, [gameId], ctx) {
     if (!engineOn) { engineBox.replaceChildren(); return; }
     const lines = Object.keys(engineLines).sort().map((k) => engineLines[k]).filter(Boolean);
     fill(engineBox, h('div', { class: 'row between faint', style: { fontSize: '.82rem', fontWeight: '800' } },
-      h('span', {}, `${app.engine || 'Движок'}${engineDepth ? ` · глубина ${engineDepth}` : ''}`)),
+      h('span', {}, `${app.engine || tr('Движок')}${engineDepth ? tr(' · глубина {engineDepth}', { engineDepth }) : ''}`)),
     lines.map((l) => h('div', { class: 'engine-line' }, h('span', { class: 'score' }, formatScore(l.score)),
       h('span', { class: 'pv' }, (l.pvSan || []).slice(0, 8).join(' ')))));
   }
@@ -285,14 +286,14 @@ export async function render(main, [gameId], ctx) {
   async function renderRecent() {
     if (!app.me) {
       fill(reviewBox, h('div', { class: 'card' }, h('p', { class: 'muted', style: { margin: '0' } },
-        'Войдите, чтобы здесь появились ваши партии для разбора. А пока можно анализировать любую позицию или загрузить PGN.')));
+        tr('Войдите, чтобы здесь появились ваши партии для разбора. А пока можно анализировать любую позицию или загрузить PGN.'))));
       return;
     }
     const games = await api('GET', `/api/users/${encodeURIComponent(app.me.name)}/games?limit=15`).catch(() => []);
     const finished = games.filter((g) => g.status !== 'started' && g.status !== 'aborted' && g.plies > 0);
-    fill(reviewBox, h('div', { class: 'card' }, h('h3', { style: { marginBottom: '6px' } }, 'Ваши недавние партии'),
+    fill(reviewBox, h('div', { class: 'card' }, h('h3', { style: { marginBottom: '6px' } }, tr('Ваши недавние партии')),
       finished.length ? h('div', { class: 'list' }, finished.map((g) => gameRow(g, app.me.name))) :
-        h('p', { class: 'faint', style: { margin: '0' } }, 'Сыграйте партию — она появится здесь, и её можно будет разобрать.')));
+        h('p', { class: 'faint', style: { margin: '0' } }, tr('Сыграйте партию — она появится здесь, и её можно будет разобрать.'))));
   }
 
   function renderReview() {
@@ -312,16 +313,16 @@ export async function render(main, [gameId], ctx) {
         analysis.opening ? h('div', { class: 'opening-name', style: { marginBottom: '10px' } }, icon('book'),
           `${analysis.opening.eco} · ${analysis.opening.name}`) : null,
         h('div', { class: 'accuracy-row' },
-          h('div', { class: 'acc-box white' }, h('div', { class: 'who' }, white), h('div', { class: 'acc' }, s.white.accuracy ?? '—'), h('div', { class: 'who' }, 'точность')),
+          h('div', { class: 'acc-box white' }, h('div', { class: 'who' }, white), h('div', { class: 'acc' }, s.white.accuracy ?? '—'), h('div', { class: 'who' }, tr('точность'))),
           h('div', { class: 'faint', style: { fontWeight: '900' } }, game.result || ''),
-          h('div', { class: 'acc-box black' }, h('div', { class: 'who' }, black), h('div', { class: 'acc' }, s.black.accuracy ?? '—'), h('div', { class: 'who' }, 'точность'))),
+          h('div', { class: 'acc-box black' }, h('div', { class: 'who' }, black), h('div', { class: 'acc' }, s.black.accuracy ?? '—'), h('div', { class: 'who' }, tr('точность')))),
         h('table', { class: 'counts' }, h('tbody', {}, countsRows)),
         evalGraph()),
       h('div', { class: 'row' },
-        h('a', { class: 'btn btn-secondary', href: '#/puzzles/mistakes' }, icon('puzzle'), 'Работа над ошибками'),
+        h('a', { class: 'btn btn-secondary', href: '#/puzzles/mistakes' }, icon('puzzle'), tr('Работа над ошибками')),
         h('a', { class: 'btn btn-ghost', href: `/api/games/${gameId}/pgn` }, icon('download'), 'PGN')),
       h('p', { class: 'faint', style: { fontSize: '.8rem' } },
-        `${analysis.engine || ''}${analysis.depth ? `, глубина ${analysis.depth}` : ''}. Пороги оценок — как у chess.com; бриллиантовые и сильные ходы мы находим по своим правилам.`));
+        tr('{engine}{depth}. Пороги оценок — как у chess.com; бриллиантовые и сильные ходы мы находим по своим правилам.', { engine: analysis.engine || '', depth: analysis.depth ? tr(', глубина {depth}', { depth: analysis.depth }) : '' })));
   }
 
   function jumpTo(cls, color) {
@@ -386,11 +387,11 @@ export async function render(main, [gameId], ctx) {
         renderTools();
         board.setArrows(arrows());
         renderEvalBar();
-      } }, icon('cpu'), engineOn ? 'Движок включён' : 'Движок'),
+      } }, icon('cpu'), engineOn ? tr('Движок включён') : tr('Движок')),
       gameId && analysis ? h('button', { class: 'btn btn-small btn-secondary', onclick: () => { showBest = !showBest; board.setArrows(arrows()); renderTools(); } },
-        icon('bulb'), showBest ? 'Скрыть лучший ход' : 'Показать лучший ход') : null,
+        icon('bulb'), showBest ? tr('Скрыть лучший ход') : tr('Показать лучший ход')) : null,
       !gameId ? h('button', { class: 'btn btn-small btn-secondary', onclick: loadDialog }, icon('upload'), 'PGN / FEN') : null,
-      !gameId ? h('button', { class: 'btn btn-small btn-ghost', onclick: () => resetLine(START_FEN) }, icon('refresh'), 'Сначала') : null);
+      !gameId ? h('button', { class: 'btn btn-small btn-ghost', onclick: () => resetLine(START_FEN) }, icon('refresh'), tr('Сначала')) : null);
   }
 
   // -- review request
@@ -401,16 +402,16 @@ export async function render(main, [gameId], ctx) {
       if (res.status === 'done') { await reloadAnalysis(); return; }
       showProgress(card, 0, line.moves.length + 1, res.queue || 0);
     } catch (err) {
-      toast(err.status === 401 ? 'Войдите, чтобы запросить разбор' : err.message, { kind: 'error' });
+      toast(err.status === 401 ? tr('Войдите, чтобы запросить разбор') : err.message, { kind: 'error' });
     }
   }
 
   function showProgress(card, done, total, queue) {
     const pct = total ? Math.round(done / total * 100) : 0;
     fill(card, h('div', { class: 'stack', style: { gap: '8px' } },
-      h('b', {}, queue > 0 ? `В очереди: ${queue}-й` : `Разбираем партию… ${pct}%`),
+      h('b', {}, queue > 0 ? tr('В очереди: {queue}-й', { queue }) : tr('Разбираем партию… {pct}%', { pct })),
       h('div', { class: 'progress' }, h('div', { style: { width: `${pct}%` } })),
-      h('span', { class: 'faint', style: { fontSize: '.85rem' } }, 'Можно уйти со страницы: разбор сохранится.')));
+      h('span', { class: 'faint', style: { fontSize: '.85rem' } }, tr('Можно уйти со страницы: разбор сохранится.'))));
   }
 
   async function reloadAnalysis() {
@@ -427,9 +428,9 @@ export async function render(main, [gameId], ctx) {
   function reviewPrompt() {
     const card = h('div', { class: 'card' });
     fill(card, h('div', { class: 'stack', style: { gap: '10px' } },
-      h('h3', {}, 'Разбор партии'),
-      h('p', { class: 'muted' }, 'Движок оценит каждый ход: бриллиантовые, лучшие, неточности, ошибки и зевки, точность игроков и лучшие продолжения.'),
-      h('button', { class: 'btn btn-primary btn-block', onclick: () => requestReview(card) }, icon('analysis'), 'Разобрать партию')));
+      h('h3', {}, tr('Разбор партии')),
+      h('p', { class: 'muted' }, tr('Движок оценит каждый ход: бриллиантовые, лучшие, неточности, ошибки и зевки, точность игроков и лучшие продолжения.')),
+      h('button', { class: 'btn btn-primary btn-block', onclick: () => requestReview(card) }, icon('analysis'), tr('Разобрать партию'))));
     return card;
   }
 
@@ -442,19 +443,19 @@ export async function render(main, [gameId], ctx) {
   }
 
   function loadDialog() {
-    const text = h('textarea', { placeholder: 'Вставьте PGN партии или FEN позиции', rows: '7' });
-    sheet('Загрузить позицию', h('div', { class: 'form' }, text,
-      h('p', { class: 'faint', style: { fontSize: '.85rem' } }, 'PGN можно и импортировать в «Мои партии», чтобы сделать полный разбор.')), [
-      ['Импортировать', async () => {
+    const text = h('textarea', { placeholder: tr('Вставьте PGN партии или FEN позиции'), rows: '7' });
+    sheet(tr('Загрузить позицию'), h('div', { class: 'form' }, text,
+      h('p', { class: 'faint', style: { fontSize: '.85rem' } }, tr('PGN можно и импортировать в «Мои партии», чтобы сделать полный разбор.'))), [
+      [tr('Импортировать'), async () => {
         try {
           const res = await api('POST', '/api/import', { pgn: text.value });
           if (res.games.length === 1) location.hash = `#/analysis/${res.games[0]}`;
-          else if (res.games.length) toast(`Импортировано ${res.games.length} ${plural(res.games.length, 'партия', 'партии', 'партий')}`, { kind: 'success' });
+          else if (res.games.length) toast(tr('Импортировано {count} {games}', { count: res.games.length, games: tr(plural(res.games.length, 'партия', 'партии', 'партий')) }), { kind: 'success' });
           if (res.errors.length) toast(res.errors[0], { kind: 'error' });
           return res.games.length > 0;
         } catch (err) { toast(err.message, { kind: 'error' }); return false; }
       }, 'secondary'],
-      ['Открыть', async () => {
+      [tr('Открыть'), async () => {
         const value = text.value.trim();
         if (!value) return false;
         try {
@@ -479,7 +480,7 @@ export async function render(main, [gameId], ctx) {
     try {
       game = await api('GET', `/api/games/${gameId}`);
     } catch {
-      fill(main, topBar, empty('alert', 'Партия не найдена', null, h('a', { class: 'btn btn-primary', href: '#/analysis' }, 'Открыть анализ')));
+      fill(main, topBar, empty('alert', tr('Партия не найдена'), null, h('a', { class: 'btn btn-primary', href: '#/analysis' }, tr('Открыть анализ'))));
       board.destroy();
       return null;
     }
@@ -488,9 +489,9 @@ export async function render(main, [gameId], ctx) {
     const mine = app.me && (game.black.id === app.me.id) ? 'black' : 'white';
     board.setOrientation(mine);
     topBar.setTitle(`${game.white.name} — ${game.black.name}`);
-    ctx.title(`Разбор: ${game.white.name} — ${game.black.name}`, { back: true });
+    ctx.title(tr('Разбор: {white} — {black}', { white: game.white.name, black: game.black.name }), { back: true });
     if (game.status === 'started') {
-      fill(main, topBar, empty('clock', 'Партия ещё идёт', 'Разбор будет доступен, когда она закончится.', h('a', { class: 'btn btn-primary', href: `#/game/${gameId}` }, 'Смотреть партию')));
+      fill(main, topBar, empty('clock', tr('Партия ещё идёт'), tr('Разбор будет доступен, когда она закончится.'), h('a', { class: 'btn btn-primary', href: `#/game/${gameId}` }, tr('Смотреть партию'))));
       board.destroy();
       return null;
     }
@@ -533,7 +534,7 @@ export async function render(main, [gameId], ctx) {
     renderPosition(false);
     sound.good();
   });
-  ctx.on('analysisError', (m) => { if (m.game === gameId) toast(`Разбор не удался: ${m.error}`, { kind: 'error' }); });
+  ctx.on('analysisError', (m) => { if (m.game === gameId) toast(tr('Разбор не удался: {error}', { error: tr(m.error) }), { kind: 'error' }); });
 
   const onKey = (e) => {
     if (['INPUT', 'TEXTAREA'].includes(e.target.tagName)) return;

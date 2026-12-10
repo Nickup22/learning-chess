@@ -5,6 +5,7 @@ import { classURL } from './classes.js';
 import { FILES, parsePlacement, squareIndex, squareName } from './chess.js';
 import { pieceURL } from './pieces.js';
 import { BOARD_THEMES, settings } from './state.js';
+import { tr } from './i18n.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const PROMO_ORDER = ['q', 'n', 'r', 'b'];
@@ -509,7 +510,7 @@ export class Board {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'cb-promo-btn';
-      btn.setAttribute('aria-label', { q: 'Ферзь', n: 'Конь', r: 'Ладья', b: 'Слон' }[p]);
+      btn.setAttribute('aria-label', { q: tr('Ферзь'), n: tr('Конь'), r: tr('Ладья'), b: tr('Слон') }[p]);
       btn.style.backgroundImage = pieceURL(white ? p.toUpperCase() : p);
       btn.addEventListener('pointerdown', (e) => { e.stopPropagation(); armed = btn; });
       btn.addEventListener('click', (e) => {

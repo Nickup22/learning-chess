@@ -1,4 +1,4 @@
-// "Фирменные": ChessLab's own soft shapes. A shared base and collars keep the family
+// "Signature": ChessLab's own soft shapes. A shared base and collars keep the family
 // consistent; white pieces are ivory, black ones graphite, both with a soft gradient.
 
 import { vectorSVG } from './vector.js';

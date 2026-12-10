@@ -1,8 +1,8 @@
 {
   "name": "ChessLab",
   "short_name": "ChessLab",
-  "description": "Шахматы с людьми и ботами, разбор партий, задачи и турниры движков",
-  "lang": "ru",
+  "description": "Chess with people and bots, game review, puzzles and engine tournaments",
+  "lang": "en",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
@@ -17,7 +17,7 @@
     {"src": "/static/icons/icon.svg", "sizes": "any", "type": "image/svg+xml"}
   ],
   "shortcuts": [
-    {"name": "Играть с ботом", "url": "/#/bots", "icons": [{"src": "/static/icons/icon-192.png", "sizes": "192x192"}]},
-    {"name": "Задачи", "url": "/#/puzzles", "icons": [{"src": "/static/icons/icon-192.png", "sizes": "192x192"}]}
+    {"name": "Play vs a bot", "url": "/#/bots", "icons": [{"src": "/static/icons/icon-192.png", "sizes": "192x192"}]},
+    {"name": "Puzzles", "url": "/#/puzzles", "icons": [{"src": "/static/icons/icon-192.png", "sizes": "192x192"}]}
   ]
 }
