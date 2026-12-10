@@ -13,7 +13,7 @@ import re
 import time
 from http import HTTPStatus
 from http.cookies import CookieError, SimpleCookie
-from urllib.parse import parse_qsl, unquote, urlsplit
+from urllib.parse import parse_qsl, quote, unquote, urlsplit
 
 from .websocket import WebSocket, accept_key
 
@@ -31,7 +31,14 @@ mimetypes.add_type("application/manifest+json", ".webmanifest")
 mimetypes.add_type("font/woff2", ".woff2")
 
 HTML_CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-            "img-src 'self' data:; connect-src 'self' ws: wss:; frame-ancestors 'none'; base-uri 'none'")
+            "img-src 'self' data:; connect-src 'self' ws: wss:; frame-ancestors 'none'; base-uri 'none'; "
+            "object-src 'none'; form-action 'self'")
+# CR, LF and NUL in a header would let a value start a new header (say, Set-Cookie) or end the head.
+_HEADER_UNSAFE = re.compile(r"[\r\n\x00]")
+
+
+def header_safe(value) -> str:
+    return _HEADER_UNSAFE.sub("", str(value))
 
 
 class HttpError(Exception):
@@ -105,7 +112,9 @@ class Response:
 
     @classmethod
     def redirect(cls, location: str, status: int = 302) -> "Response":
-        return cls(b"", status, headers=[("Location", location)])
+        # Paths reach here already percent-decoded: encode them again so nothing in them
+        # (CR/LF, spaces, quotes) can break out of the Location header.
+        return cls(b"", status, headers=[("Location", quote(location, safe="/#@:?=&%-._~!$'()*+,;"))])
 
     def set_cookie(self, name: str, value: str, max_age: int | None = None, path: str = "/",
                    http_only: bool = True, same_site: str = "Lax", secure: bool = False) -> None:
@@ -161,6 +170,8 @@ class StaticFiles:
         self.root = os.path.realpath(root)
 
     def response(self, rel_path: str, request: Request) -> Response:
+        if "\x00" in rel_path:
+            raise HttpError(404)
         full = os.path.realpath(os.path.join(self.root, rel_path.lstrip("/")))
         if not (full == self.root or full.startswith(self.root + os.sep)) or not os.path.isfile(full):
             raise HttpError(404)
@@ -309,7 +320,7 @@ class HttpServer:
                  "Server: chesslab",
                  f"Content-Length: {len(response.body)}",
                  f"Connection: {'close' if close else 'keep-alive'}"]
-        lines += [f"{k}: {v}" for k, v in SECURITY_HEADERS + response.headers]
+        lines += [f"{header_safe(k)}: {header_safe(v)}" for k, v in SECURITY_HEADERS + response.headers]
         writer.write(("\r\n".join(lines) + "\r\n\r\n").encode("latin-1", "replace"))
         if not head and response.status != 304:
             writer.write(response.body)

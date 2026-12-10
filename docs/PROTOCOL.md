@@ -53,7 +53,8 @@ API-токен создаётся в настройках профиля или 
 `not_found`, `not_player`, `not_your_turn`, `illegal_move`, `game_over`, `too_early`, `too_late`,
 `bad_time_control`, `bad_fen`, `bad_room`, `empty`, `bot_busy`, `bot_forbidden`, `rating_range`,
 `game_in_progress`, `bad_profile`, `bad_profiles`, `bot_only`, `takeback_rated`, `no_offer`, `no_assists`,
-`in_check`, `engine_error`, `closed`, `forbidden`, `full`, `already`, `too_big`, `too_small`, `internal`.
+`in_check`, `engine_error`, `closed`, `forbidden`, `full`, `already`, `too_big`, `too_small`,
+`too_many_challenges` (не больше 10 открытых вызовов), `too_many_tournaments`, `internal`.
 
 Ограничения: не больше 60 сообщений за 10 секунд на соединение. Ходы (`move`) в этот лимит не входят,
 потому что их и так ограничивает очерёдность. Для них действует только общий предел в 1000 сообщений

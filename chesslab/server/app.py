@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import ipaddress
 import json
 import logging
 import os
@@ -68,6 +69,11 @@ SESSION_TTL = 30 * 24 * 3600
 OUTCOME_STATUS = {"checkmate": "mate", "stalemate": "stalemate", "insufficient": "insufficient",
                   "fifty": "fifty", "repetition": "repetition"}
 CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+LOGIN_FAILURES_PER_ACCOUNT = 20      # failed logins per account name ...
+LOGIN_FAILURE_WINDOW = 15 * 60       # ... within this many seconds; stops password guessing from many addresses
+MAX_CHALLENGES_PER_USER = 10         # open outgoing challenges
+MAX_ANALYSES_PER_USER = 3            # game reviews one (non-admin) account may have queued or running
+MAX_SOCKETS_PER_IP = 40              # WebSocket connections from one public address
 
 
 @dataclass
@@ -176,6 +182,8 @@ class ChessServer:
         self._background: set[asyncio.Task] = set()
         self._lobby_dirty = True
         self._login_attempts: dict[str, deque] = defaultdict(deque)
+        self._login_failures: dict[str, deque] = defaultdict(deque)
+        self._analysis_requests: dict[str, int] = {}   # game id -> user who asked for the review
         self._chat_times: dict[int, deque] = defaultdict(deque)
         self.started_at = time.time()
 
@@ -540,6 +548,13 @@ class ChessServer:
             raise HttpError(429, "слишком много попыток, подождите минуту", "rate_limited")
         attempts.append(now)
 
+    def _recent_failures(self, username: str) -> deque:
+        failures = self._login_failures[username.lower()]
+        now = time.time()
+        while failures and now - failures[0] > LOGIN_FAILURE_WINDOW:
+            failures.popleft()
+        return failures
+
     def _session_response(self, user, req: Request, status: int = 200) -> Response:
         token = auth.new_token()
         ip, ua = self.client_ip(req), req.header("user-agent")[:300]
@@ -582,18 +597,26 @@ class ChessServer:
         ip, ua = self.client_ip(req), req.header("user-agent")
         self._rate_limit_login(ip)
         body = req.json()
-        typed = str(body.get("username", ""))
+        typed = str(body.get("username", ""))[:60]
+        failures = self._recent_failures(typed)
+        if len(failures) >= LOGIN_FAILURES_PER_ACCOUNT:
+            self.watch.record("login_failed", None, ip, ua, username=typed, data={"reason": "locked"})
+            raise HttpError(429, "слишком много неудачных попыток входа в этот аккаунт, попробуйте позже",
+                            "rate_limited")
         user = self.db.get_user_by_name(typed)
         ok = user is not None and not user["disabled"] and await asyncio.to_thread(
             auth.verify_password, str(body.get("password", "")), user["password_hash"])
         if not ok:
             reason = "no_user" if user is None else "banned" if user["disabled"] else "password"
             self.watch.record("login_failed", user, ip, ua, username=typed[:60], data={"reason": reason})
+            failures.append(time.time())
             raise HttpError(401, "неверное имя или пароль", "bad_credentials")
         self.watch.record("login", user, ip, ua)
         return self._session_response(user, req)
 
     async def http_logout(self, req: Request) -> Response:
+        if not self._same_origin(req):
+            raise HttpError(403, "cross-origin request", "forbidden")
         token = req.cookies.get(SESSION_COOKIE)
         if token:
             user = self.db.user_for_token(auth.token_hash(token))
@@ -697,7 +720,7 @@ class ChessServer:
         return Response.json({"status": "none"})
 
     async def http_start_analysis(self, req: Request) -> Response:
-        self._require_user(req)
+        user = self._require_user(req)
         game_id = req.params["id"]
         if game_id in self.games:
             raise HttpError(409, "партия ещё идёт", "game_in_progress")
@@ -709,6 +732,14 @@ class ChessServer:
         moves = (row["moves"] or "").split()
         if not moves:
             raise HttpError(400, "в партии нет ходов", "empty_game")
+        if self.analysis.is_running(game_id):
+            return Response.json({"status": "running", "queue": self.analysis.queue_position(game_id)})
+        for gid in [g for g in self._analysis_requests if not self.analysis.is_running(g)]:
+            del self._analysis_requests[gid]
+        mine = sum(1 for uid in self._analysis_requests.values() if uid == user["id"])
+        if not user["is_admin"] and mine >= MAX_ANALYSES_PER_USER:
+            raise HttpError(429, "дождитесь окончания разбора ваших прошлых партий", "rate_limited")
+        self._analysis_requests[game_id] = user["id"]
         position = self.analysis.start(game_id, row["initial_fen"], moves, self._analysis_progress,
                                        self._analysis_done)
         return Response.json({"status": "running", "queue": position})
@@ -1177,7 +1208,11 @@ class ChessServer:
         user, via = self.request_user(req)
         if via == "cookie" and not self._same_origin(req):
             user = None  # cross-site WebSocket hijacking protection
-        conn = Conn(ws, self.client_ip(req), user, req.header("user-agent")[:300])
+        ip = self.client_ip(req)
+        if self._too_many_sockets(ip):
+            await ws.close(1008, "too many connections")
+            return
+        conn = Conn(ws, ip, user, req.header("user-agent")[:300])
         self.hub.add(conn)
         if user is not None:
             self.watch.connected(user, conn.ip, conn.ua)
@@ -1201,6 +1236,16 @@ class ChessServer:
                     self._lobby_dirty = True
                 self.bot_seeks.remove_user(uid)
                 self._lobby_dirty = True
+
+    def _too_many_sockets(self, ip: str) -> bool:
+        """A cap per address. Loopback is exempt: behind a reverse proxy without --trust-proxy every
+        visitor looks like 127.0.0.1, and a cap there would lock everybody out."""
+        try:
+            if ipaddress.ip_address(ip).is_loopback:
+                return False
+        except ValueError:
+            return False
+        return sum(1 for c in self.hub.conns if c.ip == ip) >= MAX_SOCKETS_PER_IP
 
     async def _pinger(self, ws: WebSocket) -> None:
         try:
@@ -1429,6 +1474,10 @@ class ChessServer:
             now = time.time()
             for ip in [ip for ip, q in self._login_attempts.items() if not q or now - q[-1] > 120]:
                 del self._login_attempts[ip]
+            for name in [n for n, q in self._login_failures.items() if not q or now - q[-1] > LOGIN_FAILURE_WINDOW]:
+                del self._login_failures[name]
+            for user_id in [u for u, q in self._chat_times.items() if not q or now - q[-1] > 60]:
+                del self._chat_times[user_id]
             await self.engines.reap()
             if self._bots_file_mtime() != self._bots_mtime:
                 log.info("bots file changed, reloading")
@@ -1451,6 +1500,8 @@ class ChessServer:
             raise GameError("not_found", "такого пользователя нет")
         if dest["id"] == user["id"]:
             raise GameError("bad_request", "нельзя вызвать самого себя")
+        if sum(1 for c in self.challenges.values() if c.challenger_id == user["id"]) >= MAX_CHALLENGES_PER_USER:
+            raise GameError("too_many_challenges", "слишком много открытых вызовов, дождитесь ответа или отмените их")
         dest_profile = self._profile_for(dest, profile)
         my_profile = self._profile_for(user, as_profile)
         tc = TimeControl.parse(tc_value)

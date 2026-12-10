@@ -193,6 +193,9 @@ class UciEngine:
     async def _send(self, line: str) -> None:
         if not self.proc or self.proc.returncode is not None or self.proc.stdin is None:
             raise EngineError("engine is not running")
+        if "\n" in line or "\r" in line:
+            # One command per line: a line break in an option or a position would smuggle in a second command.
+            raise EngineError("refusing to send a command that contains a line break")
         log.debug("%s << %s", self.name, line)
         try:
             self.proc.stdin.write((line + "\n").encode())
