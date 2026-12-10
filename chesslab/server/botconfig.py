@@ -32,6 +32,11 @@ from .engines import EngineSpec
 
 NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{1,19}$")
 OPTION_VALUE = (str, int, float, bool)
+# UCI options that point the engine at files: "Debug Log File" makes Stockfish create or truncate any
+# file the server may write, EvalFile/SyzygyPath/BookFile make it read arbitrary paths. They are fine in
+# bots.json, which only someone with access to the machine can edit, but not from the admin page.
+FILE_OPTION = re.compile(r"file|path|dir|log|book|syzygy|tablebase|egtb|weights|network", re.IGNORECASE)
+CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 
 
 class BotConfigError(ValueError):
@@ -145,6 +150,20 @@ def profile_json(p: BotProfile) -> dict:
     return data
 
 
+def check_admin_options(profiles) -> None:
+    """Engine options in profiles edited on the admin page: no file or path options, no control characters."""
+    for i, item in enumerate(profiles or []):
+        options = item.get("options") if isinstance(item, dict) else None
+        if not isinstance(options, dict):
+            continue
+        for name, value in options.items():
+            if not isinstance(name, str) or CONTROL.search(name) or CONTROL.search(str(value)):
+                raise BotConfigError(f"profiles[{i}].options: управляющие символы в опциях запрещены")
+            if FILE_OPTION.search(name):
+                raise BotConfigError(f"profiles[{i}].options: опцию «{name}» (файлы и пути) можно задать "
+                                     "только в файле ботов на сервере")
+
+
 def apply_override(spec: BotSpec, override: dict) -> None:
     """Admin edits (stored in the database): enabled, description, maxGames, profiles."""
     if "enabled" in override:
@@ -154,6 +173,7 @@ def apply_override(spec: BotSpec, override: dict) -> None:
     if isinstance(override.get("maxGames"), int):
         spec.max_games = max(1, min(64, override["maxGames"]))
     if "profiles" in override:
+        check_admin_options(override["profiles"])   # also for edits stored before this check existed
         spec.profiles = parse_profiles(override["profiles"], "profiles")
 
 
@@ -174,6 +194,7 @@ def validate_override(body: dict) -> dict:
         clean["maxGames"] = _int(body["maxGames"], "maxGames", 1, 64)
     if "profiles" in body:
         parse_profiles(body["profiles"], "profiles")
+        check_admin_options(body["profiles"])
         clean["profiles"] = body["profiles"]
     return clean
 

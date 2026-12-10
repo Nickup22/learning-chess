@@ -88,7 +88,7 @@ python -m chesslab serve --host 0.0.0.0 --port 8000 --db data/chess.sqlite3
 python -m chesslab serve     [--host H] [--port P] [--db PATH] [--stockfish auto|none|PATH]
                              [--bot NAME=CMD ...] [--bots FILE.json] [--no-builtin-bots]
                              [--workers N] [--analysis-depth N]
-                             [--secure-cookies] [--public-url URL] [--closed]
+                             [--secure-cookies] [--public-url URL] [--closed] [--trust-proxy]
 python -m chesslab engine                         # встроенный UCI-движок (stdin/stdout)
 python -m chesslab bridge   --token T [--url ws://host:8080/ws] [--engine stockfish|builtin|CMD]
                              [--option NAME=VALUE ...] [--accept all|casual|rated|none]
@@ -181,7 +181,12 @@ python -m chesslab import-puzzles lichess_db_puzzle.csv --limit 50000 --db data/
 
 Сервер говорит на HTTP/1.1 и WebSocket без TLS. Для доступа из интернета поставьте перед ним
 nginx или Caddy с HTTPS (не забудьте проксировать `Upgrade` для `/ws`) и запускайте с
-`--secure-cookies --public-url https://chess.example.com`. Флаг `--closed` закрывает регистрацию.
+`--secure-cookies --public-url https://chess.example.com --trust-proxy`. Флаг `--trust-proxy` нужен,
+чтобы сервер видел настоящие адреса посетителей из `X-Forwarded-For` (прокси должен его выставлять:
+`proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`). Без него все выглядят как 127.0.0.1:
+ограничение попыток входа становится общим на весь сайт, а лимит соединений с одного адреса не работает.
+Наружу открывайте только прокси, а сам сервер оставьте на `127.0.0.1`: иначе с `--trust-proxy` любой
+сможет подделать свой адрес. Флаг `--closed` закрывает регистрацию.
 Все данные лежат в одном файле SQLite: для резервной копии хватит `sqlite3 data/chesslab.sqlite3
 ".backup backup.sqlite3"`.
 

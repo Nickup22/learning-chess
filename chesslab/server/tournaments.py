@@ -19,6 +19,7 @@ KINDS = ("roundrobin", "gauntlet", "swiss")
 KIND_NAMES = {"roundrobin": "Круговой", "gauntlet": "Один против всех", "swiss": "Швейцарская система"}
 MAX_ENTRANTS = 32
 MAX_GAMES = 600
+MAX_TOURNAMENTS_PER_USER = 2   # open or running tournaments one (non-admin) account may create
 
 
 @dataclass
@@ -308,6 +309,11 @@ class TournamentDirector:
     async def create(self, owner, name, kind, tc_value, rated, rounds, concurrency, openings) -> Tournament:
         if kind not in KINDS:
             raise GameError("bad_request", "вид турнира: roundrobin, gauntlet или swiss")
+        if not owner["is_admin"]:
+            mine = sum(1 for t in self.tournaments.values() if t.owner_id == owner["id"])
+            if mine >= MAX_TOURNAMENTS_PER_USER:
+                raise GameError("too_many_tournaments",
+                                f"не больше {MAX_TOURNAMENTS_PER_USER} открытых турниров на аккаунт")
         tc = TimeControl.parse(tc_value)
         name = (name or "").strip()[:60] or f"Турнир движков · {KIND_NAMES[kind]}"
         rounds = max(1, min(int(rounds or 1), 50))
