@@ -534,3 +534,12 @@ class StatusFileProblemTest(TmpCase):
         self.assertIsNone(install.status_file_problem(path, gid=os.stat(path).st_gid))
         os.chmod(self.tmp, 0o750)
         self.assertIn("closed", install.status_file_problem(path, gid=os.stat(path).st_gid))
+class StatusFileModeTest(TmpCase):
+    def test_status_file_is_readable_by_the_server(self):
+        path = os.path.join(self.tmp, "guard", "status.json")
+        B.write_status(B.assess(1, None, None, "active", False, 1000.0), path=path)
+        self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o644)
+        self.assertEqual(stat.S_IMODE(os.stat(os.path.dirname(path)).st_mode) & 0o005, 0o005)
+        os.chmod(path, 0o600)       # an older install, or a hand edit: the next write opens it again
+        B.write_status(B.assess(2, None, None, "active", False, 1001.0), path=path)
+        self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o644)
