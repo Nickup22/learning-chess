@@ -1483,6 +1483,7 @@ class ChessServer:
 
     def _lobby_snapshot(self) -> dict:
         return {"t": "lobby", "seeks": self.seeks.to_json(), "online": self.hub.online_count(),
+                "people": self.hub.people_online(),
                 "games": len(self.games), "live": self._live_list()[:12]}
 
     async def ws_subscribe(self, conn: Conn, msg: dict):

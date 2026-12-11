@@ -9,6 +9,8 @@ import { h, fill, sheet, segmented, toast, toggle, avatar, playerName, TIME_CONT
 import { localeTag, tr } from '../i18n.js';
 
 let lastTc = localStorage.getItem('chesslab.tc') || '5+0';
+let lastLobby = null;            // the newest lobby snapshot: open seeks, people online
+const LONELY_AFTER = 25;         // seconds of searching before the "not enough players" hint
 
 export async function render(main, params, ctx) {
   ctx.title(tr('Играть'));
@@ -20,8 +22,10 @@ export async function render(main, params, ctx) {
     tc, h('small', {}, kind))));
   renderTc();
 
+  const onlineLine = h('div', { class: 'muted', style: { fontSize: '.85rem', marginTop: '-4px', marginBottom: '6px' } });
   const playCard = h('section', { class: 'play-card' },
     h('h2', {}, icon('bolt'), tr('Быстрая игра')),
+    onlineLine,
     tcGrid,
     h('div', { style: { marginTop: '10px' } },
       toggle(tr('Рейтинговая'), rated, (v) => { rated = v; localStorage.setItem('chesslab.rated', v ? '1' : '0'); })),
@@ -56,6 +60,8 @@ export async function render(main, params, ctx) {
   };
 
   const renderLobby = (lobby) => {
+    lastLobby = lobby;
+    onlineLine.textContent = typeof lobby.people === 'number' ? tr('Игроков в сети: {n}', { n: lobby.people }) : '';
     const seeks = (lobby.seeks || []).filter((s) => !app.me || s.user.id !== app.me.id);
     fill(seeksBox, seeks.length ? [h('div', { class: 'section-title' }, tr('Открытые заявки')),
       h('div', { class: 'card list' }, seeks.map((s) => h('div', { class: 'list-item clickable',
@@ -119,21 +125,62 @@ async function seek(ctx, tc, rated) {
     const res = await app.socket.request({ t: 'seek', tc, rated });
     const started = Date.now();
     const timer = h('div', { class: 'muted' }, '0:00');
-    const tick = setInterval(() => {
+    const timerTick = setInterval(() => {
       const s = Math.floor((Date.now() - started) / 1000);
       timer.textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
     }, 1000);
     let close = null;
-    const off = app.socket.on('gameStart', () => { if (close) close(); });
+    let paired = false;
+    const hint = h('div', { class: 'stack', style: { gap: '8px', marginTop: '12px', textAlign: 'left' } });
+    const lonely = () => {
+      const s = (Date.now() - started) / 1000;
+      const others = lastLobby && typeof lastLobby.people === 'number' ? lastLobby.people - 1 : null;
+      return s >= LONELY_AFTER || others === 0;
+    };
+    const renderHint = () => {
+      if (!lonely() || hint.childElementCount) return;
+      const others = lastLobby && typeof lastLobby.people === 'number' ? Math.max(0, lastLobby.people - 1) : null;
+      fill(hint,
+        h('div', { class: 'muted' }, others === 0
+          ? tr('Сейчас на сайте больше никого нет, поэтому соперник может долго не найтись.')
+          : tr('Соперник пока не нашёлся: сейчас в сети мало игроков.')),
+        h('div', { class: 'muted' }, tr('Позовите друга: пусть откроет ссылку, войдёт и примет вашу заявку на главной.')),
+        h('div', { class: 'row-wrap' },
+          h('button', { class: 'btn btn-primary btn-small', type: 'button', onclick: () => invite(tc) }, icon('users'), tr('Пригласить друга')),
+          h('button', { class: 'btn btn-secondary btn-small', type: 'button', onclick: () => { if (close) close(); location.hash = '#/bots'; } }, icon('bot'), tr('Играть с ботом'))));
+    };
+    const tick = setInterval(renderHint, 1000);
+    const offStart = app.socket.on('gameStart', () => { paired = true; if (close) close(); });
+    const offLobby = app.socket.on('lobby', () => renderHint());
     close = sheet(null, h('div', { class: 'searching' },
       h('div', { class: 'pulse' }, icon('search')),
       h('h3', {}, tr('Ищем соперника')),
-      h('div', { class: 'muted' }, `${tc} · ${rated ? tr('рейтинговая') : tr('товарищеская')}`), timer),
-    [[tr('Отменить'), () => app.socket.send({ t: 'cancelSeek', seek: res.seek.id }), 'secondary']], {
-      onclose: () => { clearInterval(tick); off(); },
+      h('div', { class: 'muted' }, `${tc} · ${rated ? tr('рейтинговая') : tr('товарищеская')}`), timer, hint),
+    [[tr('Отменить'), () => {}, 'secondary']], {
+      // closing the search in any way (button, cross, tap outside) withdraws the seek
+      onclose: () => {
+        clearInterval(tick); clearInterval(timerTick); offStart(); offLobby();
+        if (!paired) app.socket.send({ t: 'cancelSeek', seek: res.seek.id });
+      },
     });
+    renderHint();
   } catch (err) {
     toast(err.message, { kind: 'error' });
+  }
+}
+
+// A link to the site for a friend: they sign up or sign in, and the open seek is on the home page.
+async function invite(tc) {
+  const url = `${location.origin}/`;
+  const text = tr('Сыграем в шахматы? Открой {url}, войди и прими мою заявку {tc} от {name} на главной.', { url, tc, name: app.me.name });
+  if (navigator.share) {
+    try { await navigator.share({ title: 'ChessLab', text, url }); return; } catch (err) { if (err && err.name === 'AbortError') return; }
+  }
+  try {
+    await navigator.clipboard.writeText(text);
+    toast(tr('Приглашение скопировано, отправьте его другу'), { kind: 'success' });
+  } catch {
+    sheet(tr('Приглашение'), h('textarea', { rows: '4', readonly: true, style: { width: '100%' } }, text));
   }
 }
 
