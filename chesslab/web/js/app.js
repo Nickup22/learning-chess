@@ -238,6 +238,15 @@ function bindSocket() {
     renderNav();
     showPending();
   });
+  s.on('matchmakingBan', (msg) => {
+    if (!app.me) return;
+    app.me.matchmakingBan = msg.ban;
+    if (msg.ban) toast(tr('Поиск соперника временно закрыт для вашего аккаунта'), { kind: 'error', timeout: 8000 });
+    else toast(tr('Поиск соперника снова открыт'), { kind: 'success' });
+  });
+  s.on('gameVoided', () => {
+    toast(tr('Рейтинг за одну из ваших партий возвращён после проверки честной игры'), { timeout: 8000 });
+  });
   s.on('announcements', (msg) => { app.announcements = msg.items || []; showPending(); });
   s.on('ongoing', (msg) => {
     ongoing = new Map(msg.games.map((g) => [g.id, g]));

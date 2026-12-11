@@ -6,7 +6,7 @@ import { icon } from '../icons.js';
 import { api } from '../net.js';
 import { app } from '../state.js';
 import { h, fill, sheet, segmented, toast, toggle, avatar, playerName, TIME_CONTROLS, empty, tcLabel } from '../ui.js';
-import { tr } from '../i18n.js';
+import { localeTag, tr } from '../i18n.js';
 
 let lastTc = localStorage.getItem('chesslab.tc') || '5+0';
 
@@ -37,7 +37,7 @@ export async function render(main, params, ctx) {
   const gamesBox = h('div');
   const seeksBox = h('div');
   const liveBox = h('div');
-  main.append(h('div', { class: 'hero' }, playCard, quick), gamesBox, seeksBox, liveBox);
+  main.append(banNotice() || '', h('div', { class: 'hero' }, playCard, quick), gamesBox, seeksBox, liveBox);
 
   const renderGames = () => {
     const games = myGames().filter((g) => g.status === 'started');
@@ -92,6 +92,24 @@ function needLogin() {
     actions: [[tr('Войти'), () => { location.hash = '#/login'; }, 'btn-primary']],
   });
   return true;
+}
+
+const BAN_REASONS = {
+  engine: () => tr('ходы в нескольких партиях слишком похожи на ходы движка'),
+  same_device: () => tr('рейтинговые партии между аккаунтами с одного устройства'),
+  admin: () => tr('решение администратора'),
+};
+
+// While matchmaking is closed for this account: until when, why, and what still works.
+function banNotice() {
+  const ban = app.me && app.me.matchmakingBan;
+  if (!ban || ban.until <= Date.now()) return null;
+  const until = new Date(ban.until).toLocaleString(localeTag(), { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
+  const why = BAN_REASONS[ban.reason] ? BAN_REASONS[ban.reason]() : ban.reason;
+  return h('div', { class: 'card stack', style: { borderLeft: '4px solid var(--danger)', marginBottom: '12px' } },
+    h('b', {}, tr('Поиск соперника закрыт до {time}', { time: until })),
+    h('div', { class: 'muted' }, tr('Причина: {why}.', { why })),
+    h('div', { class: 'muted' }, tr('Пока можно играть с ботами, решать задачи и играть с друзьями без рейтинга. Если это ошибка, напишите администратору.')));
 }
 
 async function seek(ctx, tc, rated) {
