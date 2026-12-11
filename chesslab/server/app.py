@@ -38,6 +38,7 @@ from .puzzles import check_solution, next_expected, pick, puzzle_json, solution_
 from .tournaments import DEFAULT_ARENA_GAMES, TournamentDirector
 from .announcements import Announcements
 from .support import Support
+from .backups import BackupMonitor
 from .watch import Watch
 from .fairplay import BAN_MAX, FairPlay
 from .invites import Invites
@@ -227,6 +228,7 @@ class ChessServer:
         self.fairplay = FairPlay(self)
         self.push = Push(self)
         self.invites = Invites(self)
+        self.backups = BackupMonitor(self)
 
         self.router = Router()
         self._register_routes()
@@ -1221,7 +1223,7 @@ class ChessServer:
             "registration": self._registration_open(), "registrationLocked": not self.config.allow_registration,
             "arenaGames": self.db.get_setting("arena_games", DEFAULT_ARENA_GAMES),
             "arenaRunning": self.tournaments.running_games(), "botSeeks": len(self.bot_seeks.seeks),
-            "system": system_info(self.config.db_path),
+            "system": system_info(self.config.db_path), "backup": self.backups.to_json(),
         })
 
     def _admin_bots_json(self) -> dict:
@@ -1651,6 +1653,7 @@ class ChessServer:
                 del self._chat_times[user_id]
             await self.engines.reap()
             self.fairplay.pump_reviews()
+            self.backups.tick()
             if self._bots_file_mtime() != self._bots_mtime:
                 log.info("bots file changed, reloading")
                 self.reload_bots()

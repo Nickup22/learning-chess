@@ -3,8 +3,8 @@
 import { icon } from '../icons.js';
 import { api } from '../net.js';
 import { app } from '../state.js';
-import { avatar, confirmSheet, empty, fill, h, segmented, sheet, spinner, toast, toggle } from '../ui.js';
-import { adminTabs } from './admin-common.js';
+import { avatar, confirmSheet, empty, fill, h, segmented, sheet, spinner, timeAgo, toast, toggle } from '../ui.js';
+import { adminTabs, fmtBytes, fmtTime } from './admin-common.js';
 import { renderServerBots } from './admin-bots.js';
 import { tr } from '../i18n.js';
 
@@ -14,6 +14,47 @@ function stat(ic, label, value, sub = null, bar = null) {
   return h('div', { class: 'stat' }, h('div', { class: 'stat-label' }, icon(ic), label), h('div', { class: 'stat-value' }, value),
     sub ? h('div', { class: 'stat-sub' }, sub) : null,
     bar !== null ? h('div', { class: 'bar ' + (bar > 0.85 ? 'hot' : bar > 0.6 ? 'warn' : '') }, h('div', { style: { width: `${Math.min(100, bar * 100)}%` } })) : null);
+}
+
+// Off-site backups (deploy/backups.py writes the status, the server passes it on).
+function backupStat(b) {
+  if (!b || !b.enabled) return stat('upload', tr('Резервные копии'), tr('выключены'), tr('база не копируется в облако'));
+  const limit = b.limitBytes || 10e9;
+  return stat('upload', tr('Резервные копии'), fmtBytes(b.bytes),
+    tr('из {limit} · выгрузка: {time}', { limit: fmtBytes(limit), time: b.lastUpload ? timeAgo(b.lastUpload) : '—' }),
+    b.bytes !== null && b.bytes !== undefined ? b.bytes / limit : null);
+}
+
+function backupNotice(b) {
+  const card = (chip, kind, text, command) => h('div', { class: 'card stack' },
+    h('h3', {}, tr('Резервные копии'), ' ', h('span', { class: `chip ${kind}` }, chip)),
+    h('p', { class: 'muted', style: { margin: '0' } }, text),
+    command ? h('pre', { class: 'code' }, command) : null,
+    b && b.checkedAt ? h('p', { class: 'faint', style: { margin: '0', fontSize: '.85rem' } }, tr('Проверено: {time}', { time: fmtTime(b.checkedAt) })) : null);
+  if (!b || !b.enabled) {
+    return card(tr('выключены'), 'chip-warn', tr('База не копируется в облако. Как включить — в README, раздел «Резервные копии». Коротко, на сервере:'),
+      'sudo python3 deploy/install.py backup-setup');
+  }
+  const sizes = { used: fmtBytes(b.bytes), limit: fmtBytes(b.limitBytes), stop: fmtBytes(b.stopBytes) };
+  if (b.level === 'warn') {
+    return card(tr('много'), 'chip-warn', tr('В облаке уже {used} из {limit}. На {stop} копирование остановится само, чтобы не выйти за лимит. Загляните в бакет в панели Cloudflare.', sizes));
+  }
+  if (b.level === 'stop') {
+    return card(tr('остановлены'), 'chip-danger', tr('Копирование остановлено: в облаке {used}, лимит {limit}. Удалите старые копии в панели Cloudflare и включите копирование на сервере:', sizes),
+      'sudo python3 deploy/install.py backup-on');
+  }
+  if (b.level === 'error') {
+    return card(tr('ошибка'), 'chip-danger', tr('Копирование не работает: {error}', { error: b.error || b.recentError || '—' }),
+      'sudo python3 deploy/install.py status');
+  }
+  if (b.level === 'stale') {
+    return card(tr('нет проверки'), 'chip-warn', tr('Размер облака не проверялся больше трёх часов: проверка на сервере не запускается.'),
+      'systemctl status chesslab-backup-guard.timer');
+  }
+  if (b.recentError) {
+    return card(tr('была ошибка'), 'chip-warn', tr('За последний час была ошибка, копирование продолжается: {error}', { error: b.recentError }));
+  }
+  return null;
 }
 
 function uptime(s) {
@@ -30,6 +71,7 @@ export async function render(main, params, ctx) {
   main.append(spinner());
   const statsBox = h('div', { class: 'stat-grid' });
   const queueBox = h('div');
+  const backupBox = h('div');
   const controls = h('div', { class: 'stack' });
   const botsBox = h('div', { class: 'stack' });
   let status = null;
@@ -49,7 +91,9 @@ export async function render(main, params, ctx) {
       stat('users', tr('Онлайн'), String(s.online), tr('соединений: {connections}', { connections: s.connections })),
       stat('analysis', tr('Разборы'), String(s.reviewsRunning), tr('в очереди: {reviewQueue}', { reviewQueue: s.reviewQueue })),
       stat('tab-puzzle', tr('Задачи'), String(s.puzzles)),
-      stat('clock', tr('Работает'), uptime(s.uptime), tr('ChessLab {version} · база {db} МБ', { version: s.version, db: Math.round((sys.dbSize || 0) / MB) })));
+      stat('clock', tr('Работает'), uptime(s.uptime), tr('ChessLab {version} · база {db} МБ', { version: s.version, db: Math.round((sys.dbSize || 0) / MB) })),
+      backupStat(s.backup));
+    fill(backupBox, backupNotice(s.backup));
     const running = e.running || [];
     fill(queueBox, running.length ? h('div', { class: 'card' }, h('h3', { style: { marginBottom: '6px' } }, tr('Сейчас считают движки')),
       h('div', { class: 'list' }, running.map((j) => h('div', { class: 'list-item' }, h('span', { class: 'chip' }, j.kind),
@@ -116,7 +160,7 @@ export async function render(main, params, ctx) {
   }
 
   status = await api('GET', '/api/admin/status');
-  fill(main, adminTabs(), h('div', { class: 'stack' }, statsBox, queueBox, botsBox, controls));
+  fill(main, adminTabs(), h('div', { class: 'stack' }, statsBox, backupBox, queueBox, botsBox, controls));
   renderStatus();
   renderControls();
   renderServerBots(botsBox);
