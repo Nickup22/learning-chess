@@ -124,6 +124,16 @@ class UnitTest(unittest.TestCase):
         reparsed = install.parse_serve(out)
         self.assertIsNone(reparsed.bots)        # bots.json now sits next to the new database
 
+    def test_proxy_protocol_flag(self):
+        args = install.new_serve_args(self.args("--port", "9000", "--proxy-protocol"), {})
+        self.assertIn("--proxy-protocol", args)
+        self.assertTrue(install.parse_serve(args).proxy_protocol)
+        base = ["serve", "--port", "9000"]
+        on = install.with_proxy_protocol(base, True)
+        self.assertEqual(on, base + ["--proxy-protocol"])
+        self.assertEqual(install.with_proxy_protocol(on, True), on)       # not added twice
+        self.assertEqual(install.with_proxy_protocol(on, False), base)
+
     def test_unit_quoting(self):
         self.assertEqual(install.systemd_quote('a b%c$d"e\\f'), '"a b%%c$$d\\"e\\\\f"')
 

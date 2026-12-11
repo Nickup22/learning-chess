@@ -14,11 +14,12 @@ _ids = itertools.count(1)
 
 
 class Conn:
-    def __init__(self, ws: WebSocket, ip: str, user=None, ua: str = ""):
+    def __init__(self, ws: WebSocket, ip: str, user=None, ua: str = "", device: str | None = None):
         self.id = next(_ids)
         self.ws = ws
         self.ip = ip
         self.ua = ua
+        self.device = device             # signed device id from the cookie (server/identity.py)
         self.connected_at = time.time()
         self.last_active = self.connected_at
         self.user = user                 # sqlite Row or None

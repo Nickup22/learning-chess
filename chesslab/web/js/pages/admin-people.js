@@ -149,7 +149,7 @@ async function dossier(body, name, ctx) {
         h('div', { class: 'grow' }, h('div', { class: 'title' }, ipLink(c.ip)),
           h('div', { class: 'sub' }, `${deviceText(c.device)} · ${tr('с {time}', { time: fmtTime(c.since) })}`),
           c.games.map((id) => h('a', { class: 'sub', href: `#/game/${id}`, style: { display: 'block' } }, tr('смотреть партию {id}', { id })))))))) : null,
-      notesCard(), addressesCard(), relatedCard(), sessionsCard(), historyCard(), gamesCard(), messagesCard(), auditCard());
+      notesCard(), sameDeviceCard(), addressesCard(), relatedCard(), sessionsCard(), historyCard(), gamesCard(), messagesCard(), auditCard());
   }
 
   function stat(label, value, sub = null) {
@@ -186,6 +186,17 @@ async function dossier(body, name, ctx) {
         avatar(r.name, { size: 'small' }),
         h('div', { class: 'grow' }, h('div', { class: 'title' }, r.name, ' ', r.banned ? h('span', { class: 'chip chip-danger' }, tr('заблокирован')) : null),
           h('div', { class: 'sub' }, r.addresses.join(', '))),
+        icon('next')))));
+  }
+
+  function sameDeviceCard() {
+    if (!(d.sameDevice || []).length) return null;
+    return section(tr('Аккаунты на том же устройстве'),
+      h('p', { class: 'muted', style: { margin: 0 } }, tr('Входили из того же браузера. Скорее всего, это один человек, но может быть и семья с общим компьютером.')),
+      h('div', { class: 'list' }, d.sameDevice.map((r) => h('a', { class: 'list-item', href: `#/admin/people/${encodeURIComponent(r.name)}` },
+        avatar(r.name, { size: 'small' }),
+        h('div', { class: 'grow' }, h('div', { class: 'title' }, r.name, ' ', r.banned ? h('span', { class: 'chip chip-danger' }, tr('заблокирован')) : null),
+          h('div', { class: 'sub mono' }, r.devices.join(', '))),
         icon('next')))));
   }
 
