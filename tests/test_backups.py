@@ -286,10 +286,7 @@ class LitestreamTest(TmpCase):
         for arch, sha in B.LITESTREAM_SHA256.items():
             self.assertTrue(sha == "" or B.SHA256_HEX.fullmatch(sha), arch)
 
-    @unittest.expectedFailure
     def test_checksums_are_pinned(self):
-        """Fails (xfail) until the real SHA-256 values of the release are in LITESTREAM_SHA256: they could not be
-        fetched when backups were written. Once they are, this passes and the decorator must go."""
         for sha in B.LITESTREAM_SHA256.values():
             self.assertRegex(sha, B.SHA256_HEX)
 

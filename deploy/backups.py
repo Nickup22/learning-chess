@@ -57,13 +57,13 @@ REPLICA_PATH = "chesslab"                      # prefix of Litestream's objects 
 LITESTREAM_VERSION = "v0.3.13"
 LITESTREAM_URL = "https://github.com/benbjohnson/litestream/releases/download/{version}/{name}"
 LITESTREAM_ASSETS = {"arm64": "linux-arm64", "armv7": "linux-arm7", "armv6": "linux-arm6", "amd64": "linux-amd64"}
-# Fill in from the release's checksums (sha256sum of each .tar.gz). They could not be fetched when this
-# was written (no network), so backups refuse to install until they are here: see README.md.
+# sha256sum of each .tar.gz as GitHub served it on 2026-12-11. The release publishes no checksum file,
+# so these pin that download: a later change to the archives is refused.
 LITESTREAM_SHA256 = {
-    "arm64": "",
-    "armv7": "",
-    "armv6": "",
-    "amd64": "",
+    "arm64": "9585f5a508516bd66af2b2376bab4de256a5ef8e2b73ec760559e679628f2d59",
+    "armv7": "225f2d0ec431dd32d38ee47e3941eb72fe0316aaffd941185ba30f7c6de21866",
+    "armv6": "f3efe0b6927cdad1831e679db5cd430bc86afff0a69e8fa3cd1e93a4c6d2f474",
+    "amd64": "eb75a3de5cab03875cdae9f5f539e6aedadd66607003d9b1e7a9077948818ba0",
 }
 MAX_DOWNLOAD = 64 * 1024 * 1024
 
