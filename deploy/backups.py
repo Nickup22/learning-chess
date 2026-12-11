@@ -47,7 +47,7 @@ UNIT = "chesslab-backup.service"
 GUARD_UNIT = "chesslab-backup-guard.service"
 GUARD_TIMER = "chesslab-backup-guard.timer"
 UNIT_DIR = "/etc/systemd/system"
-STATUS_DIR = "/var/lib/chesslab-backup"        # root-owned: the server can read, not write
+STATUS_DIR = "/var/lib/chesslab-backup"        # root-owned, 0755; status.json 0644 (no secrets)
 STATUS_PATH = f"{STATUS_DIR}/status.json"
 OVER_LIMIT_FLAG = f"{STATUS_DIR}/over-limit"   # while it exists, chesslab-backup.service does not start
 DEFAULT_BUCKET = "chesslab-backups"
@@ -575,8 +575,13 @@ def read_status(path: str | None = None) -> dict | None:
 
 def write_status(status: dict, gid: int = 0, path: str | None = None) -> None:
     path = path or STATUS_PATH
-    os.makedirs(os.path.dirname(path), mode=0o755, exist_ok=True)
-    write_private(path, json.dumps(status, indent=1) + "\n", mode=0o640, uid=0, gid=gid)
+    folder = os.path.dirname(path)
+    os.makedirs(folder, mode=0o755, exist_ok=True)
+    if os.geteuid() == 0:
+        os.chmod(folder, 0o755)
+    # Readable by everyone on the Pi: the chess server (user chesslab) shows it on the admin page, and it holds
+    # no secret (sizes, times, levels and redacted error text). Group-only access was not enough on a real Pi.
+    write_private(path, json.dumps(status, indent=1) + "\n", mode=0o644, uid=0, gid=gid)
 
 
 def redact(text: str, env: dict) -> str:
