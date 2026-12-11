@@ -297,6 +297,18 @@ MIGRATIONS = [
     ALTER TABLE games ADD COLUMN tc_days INTEGER;
     ALTER TABLE games ADD COLUMN deadline REAL;
     """,
+    # web push subscriptions, one per browser (see server/push.py)
+    """
+    CREATE TABLE push_subscriptions (
+        id INTEGER PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        endpoint TEXT NOT NULL UNIQUE,
+        lang TEXT,
+        device TEXT,
+        created_at REAL NOT NULL
+    );
+    CREATE INDEX push_subscriptions_user ON push_subscriptions(user_id);
+    """,
 ]
 
 

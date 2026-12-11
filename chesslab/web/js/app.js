@@ -7,6 +7,7 @@ import { app } from './state.js';
 import { avatar, closeAllSheets, fill, goBack, h, languageSheet, sheet, tcDays, tcLabel, toast } from './ui.js';
 import { applyDocumentLanguage, lang, tr } from './i18n.js';
 import { showPending } from './announce.js';
+import { disablePush, initPush } from './push.js';
 
 const TABS = [
   ['#/', 'tab-play', tr('Играть'), /^#\/($|bots|game)/],
@@ -195,6 +196,7 @@ export async function signedIn(user) {
 }
 
 export async function logout() {
+  await disablePush().catch(() => {});   // this device stops getting the account's notifications
   await api('POST', '/api/logout');
   app.me = null;
   ongoing = new Map();
@@ -340,6 +342,7 @@ async function boot() {
   app.socket = new Socket(`${proto}://${location.host}/ws`);
   bindSocket();
   await refreshMe();
+  initPush(app.socket);
   window.addEventListener('hashchange', route);
   route();
 }

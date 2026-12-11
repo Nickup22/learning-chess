@@ -40,6 +40,7 @@ from .announcements import Announcements
 from .watch import Watch
 from .fairplay import BAN_MAX, FairPlay
 from . import avatars
+from .push import Push
 
 log = logging.getLogger("chesslab.server")
 
@@ -221,6 +222,7 @@ class ChessServer:
         self.watch = Watch(self)
         self.announcements = Announcements(self)
         self.fairplay = FairPlay(self)
+        self.push = Push(self)
 
         self.router = Router()
         self._register_routes()
@@ -237,7 +239,7 @@ class ChessServer:
             "chat": self.ws_chat, "chatHistory": self.ws_chat_history,
             "position": self.ws_position, "analyse": self.ws_analyse, "analyseStop": self.ws_analyse_stop,
             "takeback": self.ws_takeback, "assist": self.ws_assist, "botProfiles": self.ws_bot_profiles,
-            "joinTournament": self.ws_join_tournament,
+            "joinTournament": self.ws_join_tournament, "visibility": self.push.ws_visibility,
         }
 
     # ------------------------------------------------------------------ lifecycle
@@ -559,6 +561,7 @@ class ChessServer:
         r.add("POST", "/api/admin/games/{id}/void", self.http_admin_void_game)
         self.watch.register(r)
         self.announcements.register(r)
+        self.push.register(r)
 
     @staticmethod
     async def _redirect(location: str) -> Response:
@@ -1420,6 +1423,7 @@ class ChessServer:
             return
         self._lobby_dirty = True
         uid = user["id"]
+        self.push.seen(uid)
         incoming = [c.to_json() for c in self.challenges.values() if c.dest_id == uid]
         outgoing = [c.to_json() for c in self.challenges.values() if c.challenger_id == uid]
         await conn.send({"t": "challenges", "in": incoming, "out": outgoing})
@@ -1694,6 +1698,7 @@ class ChessServer:
                        dest_profile=dest_profile, challenger_profile=my_profile, assists=assists)
         self.challenges[ch.id] = ch
         await self.hub.to_user(dest["id"], {"t": "challenge", "challenge": ch.to_json()})
+        self.push.challenge(ch)
         if dest["builtin"]:
             self._spawn(self._bot_accept(ch.id))
         return ch
@@ -1778,6 +1783,7 @@ class ChessServer:
         if challenge is not None:
             event["challenge"] = challenge.id
         await self.hub.to_room(room, event)
+        self.push.game_event(game, "start")
         self._lobby_dirty = True
         self._schedule(game)
         self._kick_bot(game)
@@ -1813,6 +1819,7 @@ class ChessServer:
         if outcome is not None:
             await self.end_game(game, OUTCOME_STATUS[outcome.termination], outcome.winner)
         else:
+            self.push.game_event(game, "move")
             self._schedule(game)
             self._kick_bot(game)
 
@@ -2148,6 +2155,7 @@ class ChessServer:
             "ratingDiff": {"white": game.rating_diff[0], "black": game.rating_diff[1]}
             if game.rating_diff and not voided else None,
             "ratings": None if voided else ratings, "voided": voided})
+        self.push.game_event(game, "end")
         self._lobby_dirty = True
         await self.bots.detach_game(game.id)
         if game.extra.get("tournament"):

@@ -1,4 +1,4 @@
-// Settings: board, sound, help in games, account, bot account and API tokens.
+// Settings: board, sound, help in games, notifications, account, bot account and API tokens.
 
 import { installHelp, logout, refreshMe } from '../app.js';
 import { miniBoard } from '../board.js';
@@ -8,6 +8,7 @@ import { PIECE_SETS, pieceSet, pieceURL } from '../pieces.js';
 import { app, BOARD_THEMES, settings } from '../state.js';
 import { avatar, avatarChanged, confirmSheet, fill, h, languageChoice, segmented, sheet, timeAgo, toast, toggle } from '../ui.js';
 import { tr } from '../i18n.js';
+import { disablePush, enablePush, pushState, testPush } from '../push.js';
 
 const PREVIEW = 'r1bqkb1r/pppp1ppp/2n2n2/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4';
 
@@ -51,7 +52,55 @@ export async function render(main, params, ctx) {
     h('div', { class: 'card stack' }, h('h2', {}, tr('Приложение')),
       h('label', { class: 'field' }, tr('Язык'), languageChoice()),
       h('button', { class: 'btn btn-secondary', onclick: installHelp }, icon('install'), tr('Установить на главный экран'))),
+    app.me && !app.me.bot ? notificationsSection() : null,
     app.me ? await accountSection() : null);
+}
+
+const PUSH_STATE_TEXT = {
+  on: () => tr('Включены на этом устройстве.'),
+  off: () => tr('Выключены на этом устройстве.'),
+  blocked: () => tr('Браузер запретил уведомления для этого сайта. Разрешите их в настройках сайта в браузере, потом включите здесь.'),
+  unsupported: () => tr('Этот браузер не умеет показывать уведомления.'),
+  insecure: () => tr('Уведомления работают, только когда сайт открыт по HTTPS.'),
+  ios: () => tr('Сначала добавьте сайт на экран «Домой» и откройте его оттуда.'),
+};
+
+// The switch asks the browser for permission only when it is turned on, never by itself.
+function notificationsSection() {
+  const box = h('div', { class: 'stack' });
+  let busy = false;
+  const draw = async () => {
+    const state = await pushState().catch(() => 'unsupported');
+    const change = async (on) => {
+      if (busy) return;
+      busy = true;
+      try {
+        if (on) {
+          const result = await enablePush();
+          if (result === 'on') toast(tr('Уведомления включены'), { kind: 'success' });
+        } else {
+          await disablePush();
+        }
+      } catch (err) {
+        toast(tr('Не получилось включить уведомления'), { kind: 'error' });
+      }
+      busy = false;
+      draw();
+    };
+    const sw = toggle(tr('Уведомления'), state === 'on', change,
+      tr('Вызовы, а в классике, партиях по переписке и без часов — ходы соперника и итог партии. Приходят, даже когда сайт закрыт или свёрнут.'));
+    if (!['on', 'off'].includes(state)) sw.querySelector('input').disabled = true;
+    fill(box, sw,
+      h('p', { class: 'muted', style: { margin: '0' } }, PUSH_STATE_TEXT[state]()),
+      state === 'on' ? h('div', { class: 'row' }, h('button', { class: 'btn btn-secondary btn-small', type: 'button', onclick: async () => {
+        try { await testPush(); toast(tr('Проверочное уведомление отправлено'), { kind: 'success' }); } catch (err) { toast(err.message, { kind: 'error' }); }
+      } }, icon('send'), tr('Проверить'))) : null,
+      h('p', { class: 'faint', style: { fontSize: '.85rem', margin: '0' } },
+        tr('На iPhone и iPad уведомления приходят, только если добавить сайт на экран «Домой» (iOS 16.4 и новее) и включить их в приложении, открытом оттуда.'),
+        ' ', tr('Каждое устройство включается отдельно.')));
+  };
+  draw();
+  return h('div', { class: 'card stack' }, h('h2', {}, tr('Уведомления')), box);
 }
 
 const AVATAR_SIZE = 128;
