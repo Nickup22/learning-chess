@@ -10,6 +10,7 @@ import {
   CORRESPONDENCE_DAYS,
 } from '../ui.js';
 import { localeTag, tr } from '../i18n.js';
+import { cancelLink, createLink, describeLink, openLinks, shareLink, untilText } from '../invites.js';
 
 let lastTc = localStorage.getItem('chesslab.tc') || '5+0';
 let lastLobby = null;            // the newest lobby snapshot: open seeks, people online
@@ -41,7 +42,7 @@ export async function render(main, params, ctx) {
   const quick = h('div', { class: 'quick-cards' },
     quickCard('qc-blue', 'bot', tr('С ботом'), tr('Уровни от новичка до Stockfish'), () => { location.hash = '#/bots'; }),
     quickCard('qc-gold', 'tab-puzzle', tr('Задачи'), tr('Тактика каждый день'), () => { location.hash = '#/puzzles'; }),
-    quickCard('qc-green', 'users', tr('С другом'), tr('Вызов по имени'), () => friendDialog()),
+    quickCard('qc-green', 'users', tr('С другом'), tr('Вызов по имени или ссылкой'), () => friendDialog()),
     quickCard('qc-red', 'tab-analysis', tr('Разбор'), tr('Анализ партий и PGN'), () => { location.hash = '#/analysis'; }));
 
   const gamesBox = h('div');
@@ -159,10 +160,21 @@ async function seek(ctx, tc, rated) {
         h('div', { class: 'muted' }, others === 0
           ? tr('Сейчас на сайте больше никого нет, поэтому соперник может долго не найтись.')
           : tr('Соперник пока не нашёлся: сейчас в сети мало игроков.')),
-        h('div', { class: 'muted' }, tr('Позовите друга: пусть откроет ссылку, войдёт и примет вашу заявку на главной.')),
+        h('div', { class: 'muted' }, tr('Позовите друга: кто откроет вашу ссылку, сразу сыграет с вами. Поиск при этом продолжается.')),
         h('div', { class: 'row-wrap' },
-          h('button', { class: 'btn btn-primary btn-small', type: 'button', onclick: () => invite(tc) }, icon('users'), tr('Пригласить друга')),
+          h('button', { class: 'btn btn-primary btn-small', type: 'button', onclick: () => invite() }, icon('users'), tr('Пригласить друга')),
           h('button', { class: 'btn btn-secondary btn-small', type: 'button', onclick: () => { if (close) close(); location.hash = '#/bots'; } }, icon('bot'), tr('Играть с ботом'))));
+    };
+    // One link per search, with the search's settings; the search goes on until someone comes.
+    // When the search ends (a game, or cancelled), an unused link goes too: no surprise game later.
+    let link = null;
+    const invite = async () => {
+      try {
+        if (!link) link = await createLink({ tc, rated, color: 'random' });
+        await shareLink(link);
+      } catch (err) {
+        toast(err.message, { kind: 'error' });
+      }
     };
     const tick = setInterval(renderHint, 1000);
     const offStart = app.socket.on('gameStart', () => { paired = true; if (close) close(); });
@@ -179,26 +191,12 @@ async function seek(ctx, tc, rated) {
       onclose: () => {
         clearInterval(tick); clearInterval(timerTick); offStart(); offLobby();
         if (!paired) app.socket.send({ t: 'cancelSeek', seek: res.seek.id });
+        if (link) cancelLink(link).catch(() => {});
       },
     });
     renderHint();
   } catch (err) {
     toast(err.message, { kind: 'error' });
-  }
-}
-
-// A link to the site for a friend: they sign up or sign in, and the open seek is on the home page.
-async function invite(tc) {
-  const url = `${location.origin}/`;
-  const text = tr('Сыграем в шахматы? Открой {url}, войди и прими мою заявку {tc} от {name} на главной.', { url, tc: tcLabel({ name: tc }), name: app.me.name });
-  if (navigator.share) {
-    try { await navigator.share({ title: 'ChessLab', text, url }); return; } catch (err) { if (err && err.name === 'AbortError') return; }
-  }
-  try {
-    await navigator.clipboard.writeText(text);
-    toast(tr('Приглашение скопировано, отправьте его другу'), { kind: 'success' });
-  } catch {
-    sheet(tr('Приглашение'), h('textarea', { rows: '4', readonly: true, style: { width: '100%' } }, text));
   }
 }
 
@@ -230,6 +228,23 @@ export function friendDialog(name = '') {
       segmented(CORRESPONDENCE_DAYS.map((d) => [d, tr('{n} дн.', { n: d })]), days, (v) => { days = v; }),
       h('small', { class: 'muted' }, tr('Ходите когда удобно: сайт можно закрыть, партия подождёт. Не успели к сроку — поражение.'))));
   renderTcRow();
+  // Your open challenge links: send again or cancel.
+  const linksBox = h('div', { class: 'stack', style: { gap: '6px' } });
+  const renderLinks = async () => {
+    const links = await openLinks().catch(() => []);
+    fill(linksBox, links.length ? [h('div', { class: 'muted' }, tr('Открытые ссылки')),
+      h('div', { class: 'list' }, links.map((link) => h('div', { class: 'list-item' },
+        h('div', { class: 'grow' }, h('div', { class: 'title' }, describeLink(link)),
+          h('div', { class: 'sub' }, tr('до {time}', { time: untilText(link) }))),
+        h('button', { class: 'icon-btn', type: 'button', 'aria-label': tr('Отправить ссылку'), title: tr('Отправить ссылку'),
+          onclick: () => shareLink(link) }, icon('send')),
+        h('button', { class: 'icon-btn', type: 'button', 'aria-label': tr('Отменить ссылку'), title: tr('Отменить ссылку'),
+          onclick: async () => {
+            try { await cancelLink(link); } catch (err) { toast(err.message, { kind: 'error' }); }
+            renderLinks();
+          } }, icon('trash')))))] : null);
+  };
+  renderLinks();
   sheet(tr('Вызов на партию'), h('div', { class: 'form' },
     input, suggestions,
     h('label', { class: 'field' }, tr('Вид партии'),
@@ -237,10 +252,22 @@ export function friendDialog(name = '') {
     tcRow,
     h('label', { class: 'field' }, tr('Мой цвет'),
       segmented([['white', tr('Белые')], ['random', tr('Любой')], ['black', tr('Чёрные')]], color, (v) => { color = v; })),
-    toggle(tr('Рейтинговая'), rated, (v) => { rated = v; })),
-  [[tr('Вызвать'), async () => {
+    toggle(tr('Рейтинговая'), rated, (v) => { rated = v; }),
+    h('p', { class: 'faint', style: { fontSize: '.85rem', margin: '0' } },
+      tr('Или создайте ссылку: кто её откроет, сразу начнёт с вами партию с этими настройками. Ссылка действует сутки.')),
+    linksBox),
+  [[tr('Создать ссылку'), async () => {
+    try {
+      const link = await createLink({ tc: kind === 'daily' ? { days } : tc, rated, color });
+      await shareLink(link);
+    } catch (err) {
+      toast(err.message, { kind: 'error' });
+    }
+    renderLinks();
+    return false;
+  }, 'secondary'], [tr('Вызвать'), async () => {
     const to = input.value.trim();
-    if (!to) return false;
+    if (!to) { toast(tr('Введите имя игрока или создайте ссылку')); return false; }
     try {
       const value = kind === 'daily' ? { days } : (tc === '-' ? null : tc);
       await app.socket.request({ t: 'challenge', to, tc: value, color, rated });

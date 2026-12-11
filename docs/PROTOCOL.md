@@ -301,6 +301,8 @@ ws.onmessage = ({ data }) => {
 | `GET /api/lobby` | Снимок лобби |
 | `GET /api/messages` | Собеседники в личных сообщениях |
 | `GET /api/tokens` · `POST /api/tokens {"name"}` · `DELETE /api/tokens/{id}` | API-токены |
+| `POST /api/invites` · `GET /api/invites` · `DELETE /api/invites/{token}` | Ссылки-вызовы: `{"tc", "rated", "color"}` → `201` со ссылкой `path` (`/c/{token}`, сутки, один раз); свои открытые ссылки; отмена |
+| `GET /api/invites/{token}` · `POST /api/invites/{token}/accept` | Кто зовёт и на что (`state`: `open` / `used` / `canceled` / `expired`; без входа тоже); принять → `{"game"}`, оба получают `gameStart` |
 | `POST /api/account/bot` | Превратить аккаунт в бота |
 | `POST /api/account/profile` | `{"bio"}` |
 | `GET /api/puzzles/next` | Задача под ваш рейтинг (`?mode=mistakes` — позиции из ваших партий) |

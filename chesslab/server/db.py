@@ -309,6 +309,25 @@ MIGRATIONS = [
     );
     CREATE INDEX push_subscriptions_user ON push_subscriptions(user_id);
     """,
+    # challenge links: a friend who opens /c/<token> starts a game with the sender (see server/invites.py)
+    """
+    CREATE TABLE invites (
+        token TEXT PRIMARY KEY,
+        user_id INTEGER NOT NULL,
+        created_at REAL NOT NULL,
+        expires_at REAL NOT NULL,
+        base INTEGER,
+        inc INTEGER,
+        days INTEGER,
+        rated INTEGER NOT NULL DEFAULT 0,
+        color TEXT NOT NULL DEFAULT 'random',
+        status TEXT NOT NULL DEFAULT 'open',
+        used_by INTEGER,
+        used_at REAL,
+        game_id TEXT
+    );
+    CREATE INDEX invites_user ON invites(user_id, status);
+    """,
 ]
 
 
@@ -995,6 +1014,41 @@ class Database:
     def delete_announcement(self, announcement_id: int) -> bool:
         self.conn.execute("DELETE FROM announcement_seen WHERE announcement_id = ?", (announcement_id,))
         return self.conn.execute("DELETE FROM announcements WHERE id = ?", (announcement_id,)).rowcount > 0
+
+    # -- challenge links -----------------------------------------------------------
+
+    def add_invite(self, token: str, user_id: int, created_at: float, expires_at: float, base: int | None,
+                   inc: int | None, rated: bool, color: str, days: int | None = None) -> None:
+        self.conn.execute("INSERT INTO invites (token, user_id, created_at, expires_at, base, inc, days, rated, color) "
+                          "VALUES (?,?,?,?,?,?,?,?,?)",
+                          (token, user_id, created_at, expires_at, base, inc, days or None, int(rated), color))
+
+    def get_invite(self, token: str):
+        return self._one("SELECT * FROM invites WHERE token = ?", (token,))
+
+    def user_invites(self, user_id: int):
+        return self._all("SELECT * FROM invites WHERE user_id = ? AND status = 'open' ORDER BY created_at DESC",
+                         (user_id,))
+
+    def claim_invite(self, token: str, user_id: int, now: float) -> bool:
+        """Mark an open, unexpired link used; False if someone else got there first."""
+        cur = self.conn.execute("UPDATE invites SET status = 'used', used_by = ?, used_at = ? "
+                                "WHERE token = ? AND status = 'open' AND expires_at > ?", (user_id, now, token, now))
+        return cur.rowcount == 1
+
+    def reopen_invite(self, token: str) -> None:
+        self.conn.execute("UPDATE invites SET status = 'open', used_by = NULL, used_at = NULL WHERE token = ?",
+                          (token,))
+
+    def set_invite_game(self, token: str, game_id: str) -> None:
+        self.conn.execute("UPDATE invites SET game_id = ? WHERE token = ?", (game_id, token))
+
+    def close_invite(self, token: str, status: str) -> None:
+        self.conn.execute("UPDATE invites SET status = ? WHERE token = ? AND status = 'open'", (status, token))
+
+    def prune_invites(self, before: float) -> None:
+        """Forget links that ran out before `before`, used or not."""
+        self.conn.execute("DELETE FROM invites WHERE expires_at < ?", (before,))
 
 
 class _Transaction:

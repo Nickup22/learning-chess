@@ -10,7 +10,7 @@ import { showPending } from './announce.js';
 import { disablePush, initPush } from './push.js';
 
 const TABS = [
-  ['#/', 'tab-play', tr('Играть'), /^#\/($|bots|game)/],
+  ['#/', 'tab-play', tr('Играть'), /^#\/($|bots|game|c\/)/],
   ['#/puzzles', 'tab-puzzle', tr('Задачи'), /^#\/puzzles/],
   ['#/analysis', 'tab-analysis', tr('Разбор'), /^#\/analysis/],
   ['#/arena', 'tab-arena', tr('Арена'), /^#\/arena/],
@@ -36,6 +36,7 @@ const ROUTES = [
   [/^#\/chat$/, () => import('./pages/chat.js')],
   [/^#\/(login|register)$/, () => import('./pages/auth.js')],
   [/^#\/developers$/, () => import('./pages/developers.js')],
+  [/^#\/c\/([\w-]+)$/, () => import('./pages/invite.js')],
 ];
 
 let els = {};

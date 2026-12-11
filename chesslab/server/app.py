@@ -39,6 +39,7 @@ from .tournaments import DEFAULT_ARENA_GAMES, TournamentDirector
 from .announcements import Announcements
 from .watch import Watch
 from .fairplay import BAN_MAX, FairPlay
+from .invites import Invites
 from . import avatars
 from .push import Push
 
@@ -223,6 +224,7 @@ class ChessServer:
         self.announcements = Announcements(self)
         self.fairplay = FairPlay(self)
         self.push = Push(self)
+        self.invites = Invites(self)
 
         self.router = Router()
         self._register_routes()
@@ -562,6 +564,7 @@ class ChessServer:
         self.watch.register(r)
         self.announcements.register(r)
         self.push.register(r)
+        self.invites.register(r)
 
     @staticmethod
     async def _redirect(location: str) -> Response:
