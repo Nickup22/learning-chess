@@ -38,6 +38,7 @@ from .tournaments import DEFAULT_ARENA_GAMES, TournamentDirector
 from .announcements import Announcements
 from .watch import Watch
 from .fairplay import BAN_MAX, FairPlay
+from . import avatars
 
 log = logging.getLogger("chesslab.server")
 
@@ -74,6 +75,7 @@ LOGIN_FAILURES_PER_ACCOUNT = 20      # failed logins per account name ...
 LOGIN_FAILURE_WINDOW = 15 * 60       # ... within this many seconds; stops password guessing from many addresses
 MAX_CHALLENGES_PER_USER = 10         # open outgoing challenges
 MAX_ANALYSES_PER_USER = 3            # game reviews one (non-admin) account may have queued or running
+AVATAR_UPLOADS_PER_HOUR = 10
 MAX_SOCKETS_PER_IP = 40              # WebSocket connections from one public address or one device
 LOGINS_PER_CLIENT = 10               # sign-in and registration attempts per minute from one device or address
 LOGINS_ANONYMOUS = 30                # ... and from everyone the server cannot tell apart, together
@@ -190,6 +192,7 @@ class ChessServer:
         self._lobby_dirty = True
         self._login_attempts = SlidingLimit(LOGINS_PER_CLIENT, 60)
         self._registrations = SlidingLimit(REGISTRATIONS_PER_DEVICE, 86400)
+        self._avatar_uploads = SlidingLimit(AVATAR_UPLOADS_PER_HOUR, 3600)
         self._login_failures: dict[str, deque] = defaultdict(deque)
         self._analysis_requests: dict[str, int] = {}   # game id -> user who asked for the review
         self._chat_times: dict[int, deque] = defaultdict(deque)
@@ -373,6 +376,7 @@ class ChessServer:
         data = {"id": row["id"], "name": row["username"], "bot": bool(row["is_bot"]),
                 "builtin": bool(row["builtin"]), "title": row["title"], "bio": row["bio"],
                 "online": self.hub.is_online(row["id"]) or bool(row["builtin"]),
+                "avatar": int(row["avatar_at"]) if "avatar_at" in row.keys() and row["avatar_at"] else None,
                 "createdAt": int(row["created_at"] * 1000)}
         if me:
             data["admin"] = bool(row["is_admin"])
@@ -523,6 +527,10 @@ class ChessServer:
         r.add("DELETE", "/api/tokens/{id}", self.http_delete_token)
         r.add("POST", "/api/account/bot", self.http_upgrade_bot)
         r.add("POST", "/api/account/profile", self.http_update_profile)
+        r.add("POST", "/api/account/avatar", self.http_set_avatar)
+        r.add("DELETE", "/api/account/avatar", self.http_delete_avatar)
+        r.add("GET", "/api/users/{name}/avatar", self.http_avatar)
+        r.add("DELETE", "/api/admin/users/{name}/avatar", self.http_admin_delete_avatar)
         r.add("GET", "/api/puzzles/next", self.http_next_puzzle)
         r.add("GET", "/api/puzzles/{id}", self.http_puzzle)
         r.add("POST", "/api/puzzles/{id}/check", self.http_check_puzzle)
@@ -942,6 +950,50 @@ class ChessServer:
         self.db.update_user(user["id"], is_bot=1, title="BOT")
         self.watch.record("bot_upgrade", user, *self._visitor(req)[:2], device=self.device_of(req))
         return Response.json({"ok": True})
+
+    async def http_set_avatar(self, req: Request) -> Response:
+        user = self._require_user(req)
+        if user["builtin"]:
+            raise HttpError(400, "встроенных ботов настраивают при запуске сервера", "invalid")
+        if req.header("content-type").split(";")[0].strip().lower() != "image/png":
+            raise HttpError(415, "аватар загружается картинкой PNG", "bad_image")
+        if len(req.body) > avatars.MAX_UPLOAD:
+            raise HttpError(413, "картинка слишком большая", "too_big")
+        if not self._avatar_uploads.allow(user["id"]):
+            raise HttpError(429, "аватар меняли слишком часто, попробуйте через час", "rate_limited")
+        try:
+            png = avatars.clean(req.body)
+        except avatars.AvatarError:
+            raise HttpError(400, "не получилось прочитать картинку: нужен PNG от 16 до 256 точек по стороне",
+                            "bad_image") from None
+        self.db.set_avatar(user["id"], png)
+        self.watch.record("avatar", user, *self._visitor(req)[:2], device=self.device_of(req))
+        return Response.json(self.user_json(self.db.get_user(user["id"]), me=True))
+
+    async def http_delete_avatar(self, req: Request) -> Response:
+        user = self._require_user(req)
+        self.db.set_avatar(user["id"], None)
+        return Response.json(self.user_json(self.db.get_user(user["id"]), me=True))
+
+    async def http_admin_delete_avatar(self, req: Request) -> Response:
+        admin = self._require_admin(req)
+        row = self._get_user_or_404(req.params["name"])
+        self.db.set_avatar(row["id"], None)
+        self.watch.audit(admin, "avatar_delete", row["username"])
+        return Response.json({"ok": True})
+
+    async def http_avatar(self, req: Request) -> Response:
+        """Always a PNG the server drew itself; a transparent dot for accounts without a picture."""
+        row = self.db.get_user_by_name(req.params["name"])
+        found = self.db.get_avatar(row["id"]) if row is not None and not row["disabled"] else None
+        body = found["png"] if found else avatars.EMPTY
+        return Response(body, 200, "image/png", [
+            ("Cache-Control", "public, max-age=300"),
+            ("X-Content-Type-Options", "nosniff"),
+            ("Content-Security-Policy", "default-src 'none'; sandbox"),
+            ("Content-Disposition", 'inline; filename="avatar.png"'),
+            ("Cross-Origin-Resource-Policy", "same-origin"),
+        ])
 
     async def http_update_profile(self, req: Request) -> Response:
         user = self._require_user(req)
@@ -1576,6 +1628,7 @@ class ChessServer:
             now = time.time()
             self._login_attempts.prune()
             self._registrations.prune()
+            self._avatar_uploads.prune()
             for name in [n for n, q in self._login_failures.items() if not q or now - q[-1] > LOGIN_FAILURE_WINDOW]:
                 del self._login_failures[name]
             for user_id in [u for u, q in self._chat_times.items() if not q or now - q[-1] > 60]:

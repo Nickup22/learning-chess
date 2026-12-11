@@ -6,7 +6,7 @@ import { icon } from '../icons.js';
 import { api } from '../net.js';
 import { PIECE_SETS, pieceSet, pieceURL } from '../pieces.js';
 import { app, BOARD_THEMES, settings } from '../state.js';
-import { confirmSheet, fill, h, languageChoice, segmented, sheet, timeAgo, toast, toggle } from '../ui.js';
+import { avatar, avatarChanged, confirmSheet, fill, h, languageChoice, segmented, sheet, timeAgo, toast, toggle } from '../ui.js';
 import { tr } from '../i18n.js';
 
 const PREVIEW = 'r1bqkb1r/pppp1ppp/2n2n2/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4';
@@ -54,6 +54,61 @@ export async function render(main, params, ctx) {
     app.me ? await accountSection() : null);
 }
 
+const AVATAR_SIZE = 128;
+
+// Crop the picture to a centred square and shrink it to AVATAR_SIZE in the browser; the server then
+// checks the PNG and draws it again from its pixels.
+function squarePng(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error(tr('Не получилось открыть файл')));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error(tr('Это не картинка, которую умеет открыть браузер')));
+      img.onload = () => {
+        const side = Math.min(img.naturalWidth, img.naturalHeight);
+        const canvas = document.createElement('canvas');
+        canvas.width = canvas.height = AVATAR_SIZE;
+        canvas.getContext('2d').drawImage(img, (img.naturalWidth - side) / 2, (img.naturalHeight - side) / 2, side, side,
+          0, 0, AVATAR_SIZE, AVATAR_SIZE);
+        canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error(tr('Не получилось открыть файл')))), 'image/png');
+      };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+function avatarField() {
+  const me = app.me;
+  const box = h('div', { class: 'row', style: { alignItems: 'center', gap: '12px' } });
+  const input = h('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp,image/gif', style: { display: 'none' } });
+  const done = async (res) => {
+    avatarChanged(me.name, res.avatar);
+    await refreshMe();
+    draw();
+  };
+  input.addEventListener('change', async () => {
+    const file = input.files && input.files[0];
+    input.value = '';
+    if (!file) return;
+    if (file.size > 20 * 1024 * 1024) { toast(tr('Файл слишком большой'), { kind: 'error' }); return; }
+    try {
+      await done(await api('POST', '/api/account/avatar', await squarePng(file)));
+      toast(tr('Аватар обновлён'), { kind: 'success' });
+    } catch (err) { toast(err.message, { kind: 'error' }); }
+  });
+  const draw = () => fill(box, avatar(app.me.name, { bot: app.me.bot, size: 'large' }),
+    h('div', { class: 'stack', style: { gap: '6px' } },
+      h('button', { class: 'btn btn-secondary btn-small', type: 'button', onclick: () => input.click() }, tr('Загрузить фото')),
+      app.me.avatar ? h('button', { class: 'btn btn-ghost btn-small', type: 'button', onclick: async () => {
+        try { await done(await api('DELETE', '/api/account/avatar')); } catch (err) { toast(err.message, { kind: 'error' }); }
+      } }, tr('Убрать фото')) : null),
+    input);
+  draw();
+  return h('div', { class: 'field' }, tr('Аватар'), box);
+}
+
 async function accountSection() {
   const me = app.me;
   const bio = h('textarea', { rows: '3', maxlength: '400', style: { fontFamily: 'inherit', fontSize: '1rem' } });
@@ -83,6 +138,7 @@ async function accountSection() {
     }, 'primary']]);
   };
   return h('div', { class: 'card stack' }, h('h2', {}, tr('Аккаунт')),
+    avatarField(),
     h('label', { class: 'field' }, tr('О себе'), bio),
     h('div', { class: 'row' }, h('button', { class: 'btn btn-secondary', onclick: async () => {
       await api('POST', '/api/account/profile', { bio: bio.value });

@@ -82,6 +82,7 @@ export function eventText(e) {
     case 'make_admin': return tr('назначен администратором ({by})', { by: d.by });
     case 'remove_admin': return tr('лишён прав администратора ({by})', { by: d.by });
     case 'kicked': return tr('выведен из всех сессий ({by})', { by: d.by });
+    case 'avatar': return tr('сменил аватар');
     case 'matchmaking_ban': return tr('поиск соперника закрыт до {time}', { time: fmtTime(d.until) });
     case 'matchmaking_unban': return tr('поиск соперника открыт ({by})', { by: d.by });
     default: return e.kind;
@@ -103,6 +104,7 @@ const AUDIT = {
   announce_delete: tr('удалил объявление'),
   matchmaking_ban: tr('закрыл поиск соперника'), matchmaking_unban: tr('открыл поиск соперника'),
   void_game: tr('отменил рейтинг партии'),
+  avatar_delete: tr('убрал аватар'),
 };
 
 export function auditText(a) {
