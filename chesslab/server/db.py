@@ -395,7 +395,11 @@ class Database:
     def __init__(self, path: str):
         if path != ":memory:":
             os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-        self.conn = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
+        # timeout: wait up to 5 s for a lock. Litestream (off-site backups, deploy/backups.py) takes the write
+        # lock for a moment when it checkpoints. Leave checkpoints to SQLite's automatic PASSIVE ones and to
+        # Litestream: no wal_checkpoint(RESTART/TRUNCATE), no deleting or replacing the -wal file or the database
+        # while the server runs, or Litestream loses its place and uploads a full snapshot again.
+        self.conn = sqlite3.connect(path, isolation_level=None, check_same_thread=False, timeout=5.0)
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA foreign_keys = ON")
         if path != ":memory:":

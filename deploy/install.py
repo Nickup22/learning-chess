@@ -6,6 +6,11 @@
     sudo python3 deploy/install.py status
     sudo python3 deploy/install.py rollback   # back to how the server ran before
 
+    sudo python3 deploy/install.py backup-setup     # off-site backups to Cloudflare R2 (asks for the keys)
+    sudo python3 deploy/install.py backup-on|off    # start them again / stop them and forget the keys
+    sudo python3 deploy/install.py backup-guard     # measure the bucket now (a timer does it hourly)
+    sudo python3 deploy/install.py backup-restore [--test] [--at TIME]
+
 What the first install does:
 
 1. Finds the server that runs now (a process `chesslab serve`, its systemd unit or crontab line)
@@ -29,7 +34,9 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import getpass
 import grp
+import importlib.util
 import json
 import os
 import pwd
@@ -40,6 +47,7 @@ import signal
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 
@@ -61,6 +69,17 @@ PYTHON = "/usr/bin/python3"       # replaced by the interpreter the old server r
 # systemd's default PATH lacks /usr/games, where Debian puts stockfish.
 SERVICE_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/games:/usr/games"
 PRIVATE_ROOTS = ("/home/", "/root/", "/run/user/")   # invisible to the service (ProtectHome=yes)
+
+
+def _load_backups():
+    """deploy/backups.py, loaded by path: the installer runs with `python3 -I`, without its folder on sys.path."""
+    spec = importlib.util.spec_from_file_location("chesslab_deploy_backups", os.path.join(HERE, "backups.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+B = _load_backups()
 
 # The sandbox. The same list goes into the unit file and into the engine check (systemd-run -p).
 SANDBOX = [
@@ -771,6 +790,7 @@ def install(opts) -> None:
     log("   logs:     journalctl -u chesslab -f")
     log("   update:   git pull && sudo python3 deploy/install.py")
     log("   rollback: sudo python3 /opt/chesslab/app/deploy/install.py rollback")
+    backup_step(state, opts)
 
 
 def with_proxy_protocol(serve_args: list[str], on: bool) -> list[str]:
@@ -783,6 +803,7 @@ def update(state: dict, opts) -> None:
     log("Updating the installed service")
     if opts.dry_run:
         sync_code(True)
+        backup_step(state, opts)
         log("--dry-run: nothing was changed.")
         return
     python = state.get("python", PYTHON)
@@ -796,6 +817,7 @@ def update(state: dict, opts) -> None:
     run(["systemctl", "restart", UNIT])
     if wait_healthy(state["host"], state["port"]):
         log("Done: the service runs the new code.")
+        backup_step(state, opts)
         return
     log(journal_tail())
     if state["serve_args"] != old_args:        # the previous code may not know a new flag
@@ -822,6 +844,7 @@ def rollback(opts, quiet: bool = False) -> None:
         log(f"   would stop {UNIT}, copy {DB} back to {o['db']} and start the old server again")
         return
     run(["systemctl", "disable", "--now", UNIT], check=False)
+    remove_backup_units()
     owner = pwd.getpwnam(o["user"])
     if os.path.exists(DB):
         if os.path.exists(o["db"]):
@@ -857,6 +880,8 @@ def rollback(opts, quiet: bool = False) -> None:
     run(["systemctl", "daemon-reload"], check=False)
     os.rename(STATE, STATE + ".rolled-back-" + datetime.datetime.now().strftime("%Y%m%d-%H%M%S"))
     log(f"Rolled back. {DATA}, {OPT} and the user {USER} are left in place; they do nothing now.")
+    if os.path.exists(B.ENV_PATH):
+        log(f"   Backups are stopped; {B.ENV_PATH} and the bucket are kept: a new install turns them on again.")
 
 
 def status(opts) -> None:
@@ -865,13 +890,278 @@ def status(opts) -> None:
     if state:
         log(f"installed {state['installed_at']}; was: {shlex.join(state['old']['cmdline'] or [])}")
     log(run(["systemctl", "status", UNIT, "--no-pager"], check=False).stdout or "")
+    backup_status_lines()
+
+
+# ----------------------------------------------------------------------------- backups (see deploy/backups.py)
+
+BACKUP_UNITS = (B.UNIT, B.GUARD_UNIT, B.GUARD_TIMER)
+BACKUPS_OFF = f"Backups are off (no {B.ENV_PATH}). To turn them on: sudo python3 deploy/install.py backup-setup"
+
+
+def backup_gid() -> int:
+    try:
+        return chesslab_ids()[1]
+    except KeyError:
+        return 0
+
+
+def write_backup_files(env: dict, python: str) -> None:
+    """litestream.yml (no secrets, readable by the service) and the three units."""
+    gid = backup_gid()
+    os.makedirs(B.ETC, exist_ok=True)
+    set_owner(B.ETC, 0, gid, 0o750)
+    B.write_private(B.CONFIG_PATH, B.render_config(DB, env), mode=0o640, uid=0, gid=gid)
+    os.makedirs(B.STATUS_DIR, mode=0o755, exist_ok=True)
+    set_owner(B.STATUS_DIR, 0, 0, 0o755)
+    units = {B.UNIT: B.render_backup_unit(SANDBOX, USER, DATA, systemd_quote, UNIT),
+             B.GUARD_UNIT: B.render_guard_unit(python, f"{APP}/deploy/install.py", systemd_quote),
+             B.GUARD_TIMER: B.render_guard_timer()}
+    for name, text in units.items():
+        path = os.path.join(B.UNIT_DIR, name)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.chmod(path, 0o644)
+    run(["systemctl", "daemon-reload"])
+
+
+def remove_backup_units() -> bool:
+    """Stop and remove the backup units (the keys, the binary and the bucket stay). True if there were any."""
+    present = [u for u in BACKUP_UNITS if os.path.exists(os.path.join(B.UNIT_DIR, u))]
+    if not present:
+        return False
+    run(["systemctl", "disable", "--now", B.GUARD_TIMER, B.UNIT], check=False)
+    for unit in present:
+        os.remove(os.path.join(B.UNIT_DIR, unit))
+    run(["systemctl", "daemon-reload"], check=False)
+    log(f"   removed {', '.join(present)}")
+    return True
+
+
+def local_people(path: str = DB) -> int:
+    """People (not bots) in the local database; 0 when there is none yet."""
+    if not os.path.exists(path):
+        return 0
+    try:
+        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        try:
+            return conn.execute("SELECT COUNT(*) FROM users WHERE is_bot = 0 AND builtin = 0").fetchone()[0]
+        finally:
+            conn.close()
+    except sqlite3.DatabaseError:
+        return 0
+
+
+def backups_on(state: dict, opts, env: dict | None = None) -> None:
+    """Install Litestream, write its config and units, and start it, unless the bucket is already too big
+    or holds backups while the local database is empty (then the owner restores first)."""
+    env = env or B.read_env()
+    if env is None:
+        raise InstallError(BACKUPS_OFF)
+    log("Backups to Cloudflare R2 (Litestream)")
+    B.install_litestream(log, opts.dry_run)
+    if opts.dry_run:
+        log(f"   would write {B.CONFIG_PATH}, {B.UNIT}, {B.GUARD_TIMER} and start them")
+        return
+    write_backup_files(env, state.get("python", PYTHON))
+    used, objects, _ = B.list_bucket(env)
+    if used >= B.STOP_BYTES:
+        run(["systemctl", "disable", "--now", B.UNIT], check=False)
+        run(["systemctl", "enable", "--now", B.GUARD_TIMER])
+        B.run_guard(run, log, backup_gid(), env, quiet=True)
+        raise B.BackupError(f"the bucket already holds {used / B.GB:.2f} GB (stop at {B.STOP_BYTES / B.GB:.0f} GB): "
+                            "backups stay off. Delete old copies in the Cloudflare dashboard, then run "
+                            "sudo python3 deploy/install.py backup-on")
+    if objects and not local_people() and not getattr(opts, "force", False):
+        run(["systemctl", "enable", "--now", B.GUARD_TIMER])
+        raise B.BackupError(f"the bucket already holds backups ({objects} objects) and the local database has no "
+                            "players: restore first with `sudo python3 deploy/install.py backup-restore`, or start "
+                            "a new history with `backup-on --force`")
+    if os.path.exists(B.OVER_LIMIT_FLAG):
+        os.remove(B.OVER_LIMIT_FLAG)
+        log(f"   the guard's stop is lifted: the bucket holds {used / B.GB:.2f} GB now")
+    run(["systemctl", "enable", "--now", B.GUARD_TIMER])
+    run(["systemctl", "enable", B.UNIT])
+    run(["systemctl", "restart", B.UNIT])
+    time.sleep(3)
+    active = run(["systemctl", "is-active", B.UNIT], check=False).stdout.strip()
+    B.run_guard(run, log, backup_gid(), env, quiet=True)
+    if active != "active":
+        log(run(["journalctl", "-u", B.UNIT, "-n", "20", "--no-pager"], check=False).stdout or "")
+        raise B.BackupError(f"{B.UNIT} does not run ({active}); its log is above")
+    log(f"   on: {B.UNIT} runs; the bucket holds {used / B.GB:.3f} GB now. History kept: {B.RETENTION}, "
+        f"a snapshot every {B.SNAPSHOT_INTERVAL}; the guard warns at {B.WARN_BYTES // B.GB} GB and stops "
+        f"at {B.STOP_BYTES // B.GB} GB.")
+    log(f"   check: sudo python3 deploy/install.py status  ·  journalctl -u {B.UNIT} -f")
+
+
+def backup_step(state: dict, opts) -> None:
+    """The end of install/update. Backups never make the update itself fail."""
+    try:
+        if B.read_env() is None:
+            if not opts.dry_run:
+                remove_backup_units()
+            log(BACKUPS_OFF)
+            return
+        backups_on(state, opts)
+    except (InstallError, B.BackupError, OSError) as exc:
+        log(f"Backups: ERROR: {exc}")
+        log("   The chess server itself is fine. Fix this and run: sudo python3 deploy/install.py backup-on")
+
+
+def installed_state() -> dict:
+    state = load_state()
+    if state is None or not os.path.exists(UNIT_PATH):
+        raise InstallError("ChessLab is not installed as a service yet: run sudo python3 deploy/install.py first")
+    return state
+
+
+def ask(prompt: str, current: str | None = None, secret: bool = False) -> str:
+    shown = f" [{'keep the saved one' if secret else current}]" if current else ""
+    value = getpass.getpass(f"{prompt}{shown}: ") if secret else input(f"{prompt}{shown}: ")
+    return value.strip() or (current or "")
+
+
+def backup_setup(opts) -> None:
+    """Ask for the R2 keys (the secret is not echoed), check them with a read-only list, save, turn on."""
+    state = installed_state()
+    if not sys.stdin.isatty():
+        raise InstallError("run it in a terminal: it asks for the keys")
+    try:
+        current = B.read_env() or {}
+    except B.BackupError:
+        current = {}
+    log("Backups to the Cloudflare R2 bucket. In the dashboard: R2 > Manage R2 API tokens > Create API token,")
+    log(f"permission Object Read & Write, applied to the bucket {B.DEFAULT_BUCKET} only (see README.md).")
+    endpoint = ask("S3 endpoint (https://<account id>.r2.cloudflarestorage.com) or account ID",
+                   current.get("CHESSLAB_BACKUP_ENDPOINT"))
+    bucket = ask("Bucket", current.get("CHESSLAB_BACKUP_BUCKET", B.DEFAULT_BUCKET))
+    key_id = ask("Access Key ID", current.get("LITESTREAM_ACCESS_KEY_ID"))
+    secret = ask("Secret Access Key (not shown)", current.get("LITESTREAM_SECRET_ACCESS_KEY"), secret=True)
+    env = B.validate_env({"CHESSLAB_BACKUP_ENDPOINT": endpoint, "CHESSLAB_BACKUP_BUCKET": bucket,
+                          "LITESTREAM_ACCESS_KEY_ID": key_id, "LITESTREAM_SECRET_ACCESS_KEY": secret})
+    log("   checking the keys with a read-only list of the bucket…")
+    used, objects, _ = B.list_bucket(env)
+    log(f"   ok: {env['CHESSLAB_BACKUP_BUCKET']} answers; {objects} objects, {used / B.GB:.3f} GB")
+    if opts.dry_run:
+        log("--dry-run: the keys work; nothing was saved.")
+        return
+    os.makedirs(B.ETC, exist_ok=True)
+    set_owner(B.ETC, 0, backup_gid(), 0o750)
+    B.write_private(B.ENV_PATH, B.render_env(env), mode=0o600)
+    log(f"   saved in {B.ENV_PATH} (root only, mode 0600)")
+    backups_on(state, opts, env)
+
+
+def backup_on(opts) -> None:
+    backups_on(installed_state(), opts)
+
+
+def backup_off(opts) -> None:
+    log(f"Stops the backups and deletes the saved keys ({B.ENV_PATH}). The copies in the bucket stay.")
+    if opts.dry_run:
+        log("--dry-run: nothing was changed.")
+        return
+    confirm("Turn backups off?", opts.yes)
+    remove_backup_units()
+    for path in (B.ENV_PATH, B.STATUS_PATH, B.OVER_LIMIT_FLAG):
+        if os.path.exists(path):
+            os.remove(path)
+    log("Backups are off. To turn them on again: sudo python3 deploy/install.py backup-setup")
+
+
+def backup_guard(opts) -> None:
+    status = B.run_guard(run, log, backup_gid())
+    if status is None:
+        log(BACKUPS_OFF)
+
+
+def restore_time(text: str | None) -> str | None:
+    """--at as Litestream wants it (UTC, RFC 3339); a time without a zone is local time."""
+    if not text:
+        return None
+    try:
+        when = datetime.datetime.fromisoformat(text.strip().replace("Z", "+00:00"))
+    except ValueError:
+        raise InstallError("--at wants a time like 2026-12-10T18:30 (local) or 2026-12-10T15:30:00Z") from None
+    if when.tzinfo is None:
+        when = when.astimezone()
+    return when.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def backup_restore(opts) -> None:
+    """Restore the database from the bucket: into a temporary file first, checked, then swapped in."""
+    state = installed_state()
+    env = B.read_env()
+    if env is None:
+        raise InstallError(BACKUPS_OFF)
+    at = restore_time(opts.at)
+    B.install_litestream(log)
+    write_backup_files(env, state.get("python", PYTHON))
+    tmp = tempfile.mkdtemp(prefix="restore-", dir=B.STATUS_DIR)        # root only
+    try:
+        restored = os.path.join(tmp, "chesslab.sqlite3")
+        log(f"1. Restoring the database as it was {('at ' + at) if at else 'last uploaded'} into a temporary file")
+        B.restore_to(env, DB, restored, at)
+        info = B.check_database(restored)
+        last = datetime.datetime.fromtimestamp(info["lastGame"]).isoformat(sep=" ", timespec="minutes") \
+            if info["lastGame"] else "none"
+        log(f"   integrity check ok: {info['users']} accounts, {info['games']} games, the newest game {last}")
+        if opts.test:
+            log("--test: the copy in the bucket can be restored; nothing was changed.")
+            return
+        stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+        confirm(f"Replace {DB} with this copy? The current one is kept as {DB}.before-restore-{stamp}", opts.yes)
+        log("2. Stopping the server and the backup")
+        run(["systemctl", "stop", B.UNIT], check=False)
+        run(["systemctl", "stop", UNIT])
+        uid, gid = chesslab_ids()
+        old = B.swap_in(restored, DB, stamp, uid, gid)
+        log(f"   the previous database is kept as {old}")
+        log("3. Starting the server")
+        run(["systemctl", "start", UNIT])
+        if not wait_healthy(state["host"], state["port"]):
+            log(journal_tail())
+            run(["systemctl", "stop", UNIT], check=False)
+            B.swap_back(DB, old, stamp)
+            run(["systemctl", "start", UNIT], check=False)
+            run(["systemctl", "start", B.UNIT], check=False)
+            raise InstallError("the server did not start with the restored database; the previous one is back")
+        if not os.path.exists(B.OVER_LIMIT_FLAG):
+            run(["systemctl", "enable", "--now", B.UNIT], check=False)
+        log(f"Done: the server runs on the restored database; {B.UNIT} starts a new history from it.")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def backup_status_lines() -> None:
+    try:
+        env = B.read_env()
+    except (B.BackupError, OSError) as exc:
+        log(f"backups: cannot read {B.ENV_PATH}: {exc}")
+        return
+    if env is None:
+        log(BACKUPS_OFF)
+        return
+    active = run(["systemctl", "is-active", B.UNIT], check=False).stdout.strip()
+    log(f"backups: {B.UNIT} {active}; bucket {env['CHESSLAB_BACKUP_BUCKET']} at {env['CHESSLAB_BACKUP_ENDPOINT']}")
+    status = B.read_status()
+    if status:
+        size = f"{status['bytes'] / B.GB:.3f} GB" if status.get("bytes") is not None else "unknown"
+        checked = datetime.datetime.fromtimestamp(status["checkedAt"]).isoformat(sep=" ", timespec="minutes")
+        log(f"   last check {checked}: {size}, level {status['level']}" +
+            (f"; {status['error']}" if status.get("error") else ""))
+    if os.path.exists(B.OVER_LIMIT_FLAG):
+        log("   STOPPED by the guard (bucket too big): free space in the bucket, then run backup-on")
 
 
 # ----------------------------------------------------------------------------- main
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Install ChessLab as a sandboxed systemd service.")
-    parser.add_argument("action", nargs="?", default="install", choices=["install", "rollback", "status", "check-engine"])
+    parser.add_argument("action", nargs="?", default="install", choices=[
+        "install", "rollback", "status", "check-engine", "backup-setup", "backup-on", "backup-off", "backup-guard",
+        "backup-restore"])
     parser.add_argument("engine", nargs="?", help=argparse.SUPPRESS)
     parser.add_argument("--dry-run", action="store_true", help="show what would happen, change nothing")
     parser.add_argument("--yes", "-y", action="store_true", help="do not ask for confirmation")
@@ -880,6 +1170,11 @@ def main(argv=None) -> int:
     parser.add_argument("--proxy-protocol", choices=["on", "off"],
                         help="take visitors' addresses from the tunnel's PROXY protocol header (turn it on here "
                              "first, then in the tunnel: opentunnel route ... --proxy-protocol v1)")
+    parser.add_argument("--test", action="store_true", help="backup-restore: restore into a temporary file and "
+                                                            "check it, change nothing")
+    parser.add_argument("--at", help="backup-restore: the database as it was at this time (2026-12-10T18:30)")
+    parser.add_argument("--force", action="store_true", help="backup-on: start a new history even though the "
+                                                             "local database is empty and the bucket is not")
     opts = parser.parse_args(argv)
     if opts.action == "check-engine":
         ok, detail = check_engine_here(json.loads(opts.engine))
@@ -892,8 +1187,10 @@ def main(argv=None) -> int:
         print("ChessLab needs Python 3.11+", file=sys.stderr)
         return 2
     try:
-        {"install": install, "rollback": rollback, "status": status}[opts.action](opts)
-    except InstallError as exc:
+        {"install": install, "rollback": rollback, "status": status, "backup-setup": backup_setup,
+         "backup-on": backup_on, "backup-off": backup_off, "backup-guard": backup_guard,
+         "backup-restore": backup_restore}[opts.action](opts)
+    except (InstallError, B.BackupError) as exc:
         print(f"\nERROR: {exc}", file=sys.stderr)
         return 1
     return 0

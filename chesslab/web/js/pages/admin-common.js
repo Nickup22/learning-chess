@@ -35,6 +35,14 @@ export function fmtTime(ms) {
   return new Date(ms).toLocaleString(localeTag(), { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 }
 
+const GB = 1e9;
+
+// Bytes as MB or GB (decimal, like the storage limits).
+export function fmtBytes(bytes) {
+  if (bytes === null || bytes === undefined) return '—';
+  return bytes >= GB ? tr('{n} ГБ', { n: (bytes / GB).toFixed(1) }) : tr('{n} МБ', { n: Math.round(bytes / 1e6) });
+}
+
 export function whenText(ms) {
   return ms ? `${fmtTime(ms)} · ${timeAgo(ms)}` : '—';
 }
@@ -90,6 +98,11 @@ export function eventText(e) {
     case 'report': return tr('пожаловался на {name}', { name: d.user || '?' });
     case 'password_reset_request': return tr('попросил сбросить пароль');
     case 'password_reset': return tr('сменил пароль по ссылке ({by})', { by: d.by });
+    case 'backup_warn': return tr('резервные копии: в облаке уже {used} из {limit}', { used: fmtBytes(d.bytes), limit: fmtBytes(d.limit) });
+    case 'backup_stop': return tr('резервные копии остановлены: в облаке {used} из {limit}', { used: fmtBytes(d.bytes), limit: fmtBytes(d.limit) });
+    case 'backup_error': return tr('резервные копии не работают: {error}', { error: d.error || '—' });
+    case 'backup_stale': return tr('резервные копии: размер облака давно не проверялся');
+    case 'backup_ok': return tr('резервные копии снова в порядке');
     default: return e.kind;
   }
 }
@@ -97,7 +110,9 @@ export function eventText(e) {
 export const EVENT_ICONS = {
   register: 'plus', login: 'user', login_failed: 'alert', logout: 'logout', connect: 'eye', ip_change: 'refresh',
   profile: 'settings', token_create: 'key', token_delete: 'key', bot_upgrade: 'bot', ban: 'shield', unban: 'shield',
-  make_admin: 'shield', remove_admin: 'shield', kicked: 'logout', matchmaking_ban: 'shield', matchmaking_unban: 'shield', report: 'alert', password_reset_request: 'key', password_reset: 'key', game_start: 'tab-play', game_end: 'flag', chat: 'chat',
+  make_admin: 'shield', remove_admin: 'shield', kicked: 'logout', matchmaking_ban: 'shield', matchmaking_unban: 'shield',
+  report: 'alert', password_reset_request: 'key', password_reset: 'key',
+  backup_warn: 'alert', backup_stop: 'alert', backup_error: 'alert', backup_stale: 'alert', backup_ok: 'upload', game_start: 'tab-play', game_end: 'flag', chat: 'chat',
 };
 
 const AUDIT = {
