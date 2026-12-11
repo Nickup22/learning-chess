@@ -11,6 +11,8 @@ const TABS = [
   ['#/admin/people', 'users', tr('Люди'), /^#\/admin\/(people|address)/],
   ['#/admin/feed', 'bolt', tr('Лента'), /^#\/admin\/feed$/],
   ['#/admin/messages', 'chat', tr('Сообщения'), /^#\/admin\/messages$/],
+  ['#/admin/inbox', 'mail', tr('Обращения'), /^#\/admin\/inbox/],
+  ['#/admin/fairplay', 'shield', tr('Честная игра'), /^#\/admin\/fairplay$/],
   ['#/admin/announce', 'send', tr('Объявления'), /^#\/admin\/announce$/],
   ['#/admin/audit', 'key', tr('Журнал'), /^#\/admin\/audit$/],
 ];
@@ -85,6 +87,9 @@ export function eventText(e) {
     case 'avatar': return tr('сменил аватар');
     case 'matchmaking_ban': return tr('поиск соперника закрыт до {time}', { time: fmtTime(d.until) });
     case 'matchmaking_unban': return tr('поиск соперника открыт ({by})', { by: d.by });
+    case 'report': return tr('пожаловался на {name}', { name: d.user || '?' });
+    case 'password_reset_request': return tr('попросил сбросить пароль');
+    case 'password_reset': return tr('сменил пароль по ссылке ({by})', { by: d.by });
     default: return e.kind;
   }
 }
@@ -92,7 +97,7 @@ export function eventText(e) {
 export const EVENT_ICONS = {
   register: 'plus', login: 'user', login_failed: 'alert', logout: 'logout', connect: 'eye', ip_change: 'refresh',
   profile: 'settings', token_create: 'key', token_delete: 'key', bot_upgrade: 'bot', ban: 'shield', unban: 'shield',
-  make_admin: 'shield', remove_admin: 'shield', kicked: 'logout', matchmaking_ban: 'shield', matchmaking_unban: 'shield', game_start: 'tab-play', game_end: 'flag', chat: 'chat',
+  make_admin: 'shield', remove_admin: 'shield', kicked: 'logout', matchmaking_ban: 'shield', matchmaking_unban: 'shield', report: 'alert', password_reset_request: 'key', password_reset: 'key', game_start: 'tab-play', game_end: 'flag', chat: 'chat',
 };
 
 const AUDIT = {
@@ -105,6 +110,9 @@ const AUDIT = {
   matchmaking_ban: tr('закрыл поиск соперника'), matchmaking_unban: tr('открыл поиск соперника'),
   void_game: tr('отменил рейтинг партии'),
   avatar_delete: tr('убрал аватар'),
+  report_resolve: tr('рассмотрел жалобу'), support_reply: tr('ответил на обращение'), support_close: tr('закрыл обращение'),
+  support_reopen: tr('открыл обращение снова'), password_reset_link: tr('создал ссылку для сброса пароля'),
+  password_reset_used: tr('ссылкой для сброса пароля воспользовались'),
 };
 
 export function auditText(a) {
@@ -117,6 +125,8 @@ export function auditText(a) {
   if (a.action === 'read_private' && d.feed) text += ` (${tr('лента')})`;
   if (a.action === 'note' && d.text) text += `: ${d.text}`;
   if (a.action === 'announce' && d.text) text += `: ${d.text}`;
+  if (a.action === 'support_reply' && d.text) text += `: ${d.text}`;
+  if (a.action === 'report_resolve' && d.note) text += `: ${d.note}`;
   return text;
 }
 

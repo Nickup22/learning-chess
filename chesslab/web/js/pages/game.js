@@ -13,6 +13,7 @@ import {
   spinner, STATUS_TEXT, tcDays, tcLabel, timeLeft, toast, winPercent,
 } from '../ui.js';
 import { tr } from '../i18n.js';
+import { reportSheet } from '../report.js';
 
 export async function render(main, [id], ctx) {
   ctx.immersive(true);
@@ -468,6 +469,8 @@ export async function render(main, [id], ctx) {
       toast(settings.get('premoves') ? tr('Премувы включены: ходите, пока думает соперник') : tr('Премувы выключены'), { iconName: 'lightning', timeout: 2000 });
     }, live() && myColor]);
     items.push(['chat', tr('Чат партии'), openChat, true]);
+    const reportable = [game.white, game.black].filter((p) => p && p.id && (!app.me || p.id !== app.me.id) && !p.bot).map((p) => p.name);
+    items.push(['alert', tr('Пожаловаться'), () => reportSheet(reportable, game.id), !!app.me && !app.me.bot && reportable.length > 0]);
     items.push([settings.get('sound') ? 'mute' : 'sound', settings.get('sound') ? tr('Выключить звук') : tr('Включить звук'),
       () => settings.set('sound', !settings.get('sound')), true]);
     if (assistsOn()) {

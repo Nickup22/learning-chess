@@ -328,6 +328,66 @@ MIGRATIONS = [
     );
     CREATE INDEX invites_user ON invites(user_id, status);
     """,
+    # reports about players, messages to the administrators and password resets through an administrator
+    # (see server/support.py)
+    """
+    CREATE TABLE reports (
+        id INTEGER PRIMARY KEY,
+        ts REAL NOT NULL,
+        reporter_id INTEGER NOT NULL,
+        user_id INTEGER NOT NULL,
+        game_id TEXT,
+        reason TEXT NOT NULL,
+        text TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'new',
+        resolved_at REAL,
+        resolved_by TEXT,
+        resolution TEXT
+    );
+    CREATE INDEX reports_status ON reports(status, id);
+    CREATE INDEX reports_user ON reports(user_id, id);
+    CREATE INDEX reports_reporter ON reports(reporter_id, ts);
+    CREATE TABLE tickets (
+        id INTEGER PRIMARY KEY,
+        kind TEXT NOT NULL,
+        user_id INTEGER,
+        username TEXT,
+        contact TEXT,
+        created_at REAL NOT NULL,
+        updated_at REAL NOT NULL,
+        status TEXT NOT NULL DEFAULT 'open',
+        closed_at REAL,
+        closed_by TEXT,
+        user_unread INTEGER NOT NULL DEFAULT 0,
+        ip TEXT,
+        device TEXT
+    );
+    CREATE INDEX tickets_status ON tickets(status, updated_at);
+    CREATE INDEX tickets_user ON tickets(user_id, id);
+    CREATE TABLE ticket_messages (
+        id INTEGER PRIMARY KEY,
+        ticket_id INTEGER NOT NULL,
+        ts REAL NOT NULL,
+        author_id INTEGER,
+        author TEXT NOT NULL,
+        from_admin INTEGER NOT NULL DEFAULT 0,
+        text TEXT NOT NULL
+    );
+    CREATE INDEX ticket_messages_ticket ON ticket_messages(ticket_id, id);
+    CREATE INDEX ticket_messages_author ON ticket_messages(author_id, ts);
+    CREATE TABLE password_resets (
+        id INTEGER PRIMARY KEY,
+        token_hash TEXT NOT NULL UNIQUE,
+        user_id INTEGER NOT NULL,
+        ticket_id INTEGER,
+        created_at REAL NOT NULL,
+        expires_at REAL NOT NULL,
+        admin_id INTEGER,
+        admin_name TEXT NOT NULL,
+        used_at REAL
+    );
+    CREATE INDEX password_resets_user ON password_resets(user_id, id);
+    """,
 ]
 
 

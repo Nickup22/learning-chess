@@ -7,6 +7,7 @@ import { avatar, confirmSheet, empty, fill, h, segmented, sheet, spinner, toast 
 import {
   adminOnly, adminTabs, auditText, deviceText, dot, eventRow, fmtTime, ipLink, messageRow, moreButton, personLink, polling, whenText,
 } from './admin-common.js';
+import { supportCard } from './admin-support.js';
 
 export async function render(main, params, ctx) {
   ctx.title(tr('Администрирование'), { back: true });
@@ -150,7 +151,7 @@ async function dossier(body, name, ctx) {
         h('div', { class: 'grow' }, h('div', { class: 'title' }, ipLink(c.ip)),
           h('div', { class: 'sub' }, `${deviceText(c.device)} · ${tr('с {time}', { time: fmtTime(c.since) })}`),
           c.games.map((id) => h('a', { class: 'sub', href: `#/game/${id}`, style: { display: 'block' } }, tr('смотреть партию {id}', { id })))))))) : null,
-      notesCard(), fairPlayCard(), sameDeviceCard(), addressesCard(), relatedCard(), sessionsCard(), historyCard(), gamesCard(), messagesCard(), auditCard());
+      notesCard(), fairPlayCard(), supportCard(d, name, reload), sameDeviceCard(), addressesCard(), relatedCard(), sessionsCard(), historyCard(), gamesCard(), messagesCard(), auditCard());
   }
 
   function stat(label, value, sub = null) {

@@ -1,6 +1,7 @@
 // A player's (or bot's) profile: ratings, bot levels, recent games.
 
 import { friendDialog } from './home.js';
+import { reportSheet } from '../report.js';
 import { icon } from '../icons.js';
 import { api } from '../net.js';
 import { app } from '../state.js';
@@ -36,7 +37,8 @@ export async function render(main, [rawName], ctx) {
       !isMe && app.me ? h('div', { class: 'row', style: { marginTop: '10px' } },
         user.bot && user.builtin ? h('a', { class: 'btn btn-primary', href: '#/bots' }, icon('tab-play'), tr('Играть')) :
           h('button', { class: 'btn btn-primary', onclick: () => friendDialog(user.name) }, icon('swords'), tr('Вызвать')),
-        !user.builtin ? h('a', { class: 'btn btn-secondary', href: `#/messages/${encodeURIComponent(user.name)}` }, icon('mail'), tr('Написать')) : null) : null,
+        !user.builtin ? h('a', { class: 'btn btn-secondary', href: `#/messages/${encodeURIComponent(user.name)}` }, icon('mail'), tr('Написать')) : null,
+        !user.builtin ? h('button', { class: 'btn btn-ghost', onclick: () => reportSheet([user.name]) }, icon('flag'), tr('Пожаловаться')) : null) : null,
       isMe ? h('div', { class: 'row', style: { marginTop: '10px' } }, h('a', { class: 'btn btn-secondary', href: '#/settings' }, icon('settings'), tr('Настройки'))) : null,
       (user.playing || []).length ? h('div', { class: 'row', style: { marginTop: '10px' } },
         user.playing.map((id) => h('a', { class: 'btn btn-blue btn-small', href: `#/game/${id}` }, icon('eye'), tr('Смотреть партию')))) : null),

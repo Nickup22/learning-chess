@@ -14,7 +14,7 @@ const TABS = [
   ['#/puzzles', 'tab-puzzle', tr('Задачи'), /^#\/puzzles/],
   ['#/analysis', 'tab-analysis', tr('Разбор'), /^#\/analysis/],
   ['#/arena', 'tab-arena', tr('Арена'), /^#\/arena/],
-  ['#/more', 'tab-more', tr('Ещё'), /^#\/(more|@|settings|admin|tv|top|messages|chat|login|register|developers)/],
+  ['#/more', 'tab-more', tr('Ещё'), /^#\/(more|@|settings|admin|tv|top|messages|chat|login|register|developers|support|forgot|reset)/],
 ];
 
 const ROUTES = [
@@ -30,6 +30,9 @@ const ROUTES = [
   [/^#\/admin$/, () => import('./pages/admin.js')],
   [/^#\/admin\/(live|feed|messages|audit|announce)$/, () => import('./pages/admin-feed.js')],
   [/^#\/admin\/(people|address)(?:\/([^/]+))?$/, () => import('./pages/admin-people.js')],
+  [/^#\/admin\/(fairplay|inbox)(?:\/(\d+))?$/, () => import('./pages/admin-support.js')],
+  [/^#\/support(?:\/(\d+))?$/, () => import('./pages/support.js')],
+  [/^#\/(forgot|reset)(?:\/([\w-]+))?$/, () => import('./pages/recover.js')],
   [/^#\/tv$/, () => import('./pages/tv.js')],
   [/^#\/top$/, () => import('./pages/top.js')],
   [/^#\/messages(?:\/([^/]+))?$/, () => import('./pages/messages.js')],
@@ -248,6 +251,14 @@ function bindSocket() {
   });
   s.on('gameVoided', () => {
     toast(tr('Рейтинг за одну из ваших партий возвращён после проверки честной игры'), { timeout: 8000 });
+  });
+  s.on('supportReply', (msg) => {
+    if (location.hash === `#/support/${msg.ticket}`) return;
+    sound.notify();
+    toast(tr('Администрация ответила: {text}', { text: msg.text }), {
+      iconName: 'mail', timeout: 10000,
+      actions: [[tr('Открыть'), () => { location.hash = `#/support/${msg.ticket}`; }, 'btn-primary']],
+    });
   });
   s.on('announcements', (msg) => { app.announcements = msg.items || []; showPending(); });
   s.on('ongoing', (msg) => {
