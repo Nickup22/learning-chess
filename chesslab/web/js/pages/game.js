@@ -9,8 +9,8 @@ import { pieceURL } from '../pieces.js';
 import { sound } from '../sound.js';
 import { app, settings } from '../state.js';
 import {
-  avatar, confirmSheet, empty, fill, formatClock, formatScore, h, pageTop, playerName, resultText, sheet, spinner,
-  STATUS_TEXT, tcLabel, toast, winPercent,
+  avatar, confirmSheet, deadlineText, empty, fill, formatClock, formatScore, h, pageTop, playerName, resultText, sheet,
+  spinner, STATUS_TEXT, tcDays, tcLabel, timeLeft, toast, winPercent,
 } from '../ui.js';
 import { tr } from '../i18n.js';
 
@@ -86,6 +86,8 @@ export async function render(main, [id], ctx) {
   }
 
   const live = () => game && game.status === 'started';
+  // Correspondence: days per move and a deadline instead of a ticking clock; leaving the page is fine.
+  const daily = () => game && tcDays(game.tc) > 0;
   const opponentColor = () => (myColor === 'white' ? 'black' : 'white');
   const opponentIsBot = () => myColor && game[opponentColor()].bot;
   const assistsOn = () => live() && game.assists && myColor && opponentIsBot();
@@ -173,6 +175,15 @@ export async function render(main, [id], ctx) {
     const topColor = bottomColor === 'white' ? 'black' : 'white';
     for (const [pos, color] of [['top', topColor], ['bottom', bottomColor]]) {
       const el = bars[pos].clock;
+      if (daily()) {
+        // Time left for the side to move until the deadline; nothing for the other side.
+        if (!live() || game.turn !== color || !game.deadline) { el.className = 'clock none'; continue; }
+        const left = game.deadline - Date.now();
+        el.className = 'clock daily running' + (left < 3 * 3600000 ? ' low' : '');
+        el.textContent = timeLeft(left);
+        el.title = deadlineText(game.deadline, { left: false });
+        continue;
+      }
       if (!clockSnap) { el.className = 'clock none'; continue; }
       const v = clockValue(color);
       const running = clockSnap.running && live() && game.turn === color;
@@ -213,9 +224,12 @@ export async function render(main, [id], ctx) {
       fill(statusLine, icon('eye'), (game.turn === 'white' ? tr('Ход белых') : tr('Ход чёрных')));
       return;
     }
+    const due = daily() && game.deadline ? ` · ${deadlineText(game.deadline, { left: false })}` : '';
     if (game.turn === myColor) {
       statusLine.classList.add('attention');
-      fill(statusLine, game.moves.length < 2 && game.tc ? tr('Ваш ход — на первый ход 30 секунд') : tr('Ваш ход'));
+      fill(statusLine, game.moves.length < 2 && game.tc && !daily() ? tr('Ваш ход — на первый ход 30 секунд') : tr('Ваш ход') + due);
+    } else if (daily()) {
+      fill(statusLine, tr('Ход соперника') + due);
     } else {
       fill(statusLine, opponentIsBot() ? [h('span', { class: 'spinner', style: { width: '16px', height: '16px' } }), tr('Бот думает…')] : tr('Ход соперника'),
         premove ? h('button', { class: 'btn btn-small btn-secondary premove-chip', title: tr('Отменить премув'), onclick: () => setPremove(null) },
@@ -543,7 +557,7 @@ export async function render(main, [id], ctx) {
     game.moves.push(m.uci);
     game.san.push(m.san);
     game.fens.push(m.fen);
-    Object.assign(game, { fen: m.fen, turn: m.turn, check: m.check, legal: m.legal, drawOffer: m.drawOffer });
+    Object.assign(game, { fen: m.fen, turn: m.turn, check: m.check, legal: m.legal, drawOffer: m.drawOffer, deadline: m.deadline ?? null });
     setClock(m.clock);
     if (offer && offer.kind === 'takeback') offer = null;
     renderOffer();
@@ -600,7 +614,7 @@ export async function render(main, [id], ctx) {
 
   async function requestWake() {
     try {
-      if ('wakeLock' in navigator && live() && myColor) wakeLock = await navigator.wakeLock.request('screen');
+      if ('wakeLock' in navigator && live() && myColor && !daily()) wakeLock = await navigator.wakeLock.request('screen');
     } catch { /* not allowed */ }
   }
 
@@ -663,10 +677,12 @@ export async function render(main, [id], ctx) {
   const onVisible = () => { if (document.visibilityState === 'visible') requestWake(); };
   document.addEventListener('visibilitychange', onVisible);
   timer = setInterval(() => { if (game && clockSnap) renderClocks(); }, 100);
+  const dailyTimer = setInterval(() => { if (daily() && live()) renderClocks(); }, 30000);
 
   return () => {
     alive = false;
     clearInterval(timer);
+    clearInterval(dailyTimer);
     document.removeEventListener('keydown', onKey);
     document.removeEventListener('visibilitychange', onVisible);
     releaseWake();

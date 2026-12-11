@@ -151,10 +151,10 @@ export function winPercent(score) {
 }
 
 export const PERF_NAMES = {
-  bullet: tr('Пуля'), blitz: tr('Блиц'), rapid: tr('Рапид'), classical: tr('Классика'), correspondence: tr('Без часов'), puzzle: tr('Задачи'),
+  bullet: tr('Пуля'), blitz: tr('Блиц'), rapid: tr('Рапид'), classical: tr('Классика'), correspondence: tr('Заочные'), puzzle: tr('Задачи'),
 };
 export const PERF_ICONS = {
-  bullet: 'bullet', blitz: 'bolt', rapid: 'clock', classical: 'hourglass', correspondence: 'infinity', puzzle: 'puzzle',
+  bullet: 'bullet', blitz: 'bolt', rapid: 'clock', classical: 'hourglass', correspondence: 'mail', puzzle: 'puzzle',
 };
 
 export const STATUS_TEXT = {
@@ -221,8 +221,38 @@ export function timeAgo(ms) {
   return new Date(ms).toLocaleDateString(localeTag());
 }
 
+// Correspondence (заочные) games: days per move. The server names them '3d'; lists of finished
+// games only carry that name.
+export const CORRESPONDENCE_DAYS = [1, 3, 7, 14];
+
+export function tcDays(tc) {
+  if (!tc) return 0;
+  if (tc.days) return tc.days;
+  const m = /^(\d+)d$/.exec(tc.name || '');
+  return m ? Number(m[1]) : 0;
+}
+
 export function tcLabel(tc) {
-  return tc ? tc.name : tr('без часов');
+  if (!tc) return tr('без часов');
+  const days = tcDays(tc);
+  return days ? tr('{n} дн./ход', { n: days }) : tc.name;
+}
+
+// Time left until a correspondence deadline, short: "2 дн 4 ч", "5 ч 10 мин", "12 мин".
+export function timeLeft(ms) {
+  const min = Math.floor(Math.max(0, ms) / 60000);
+  const hours = Math.floor(min / 60), days = Math.floor(hours / 24);
+  if (days >= 1) return tr('{d} дн {h} ч', { d: days, h: hours % 24 });
+  if (hours >= 1) return tr('{h} ч {m} мин', { h: hours, m: min % 60 });
+  if (min >= 1) return tr('{m} мин', { m: min });
+  return tr('меньше минуты');
+}
+
+// "ход до 14 дек., 18:00 · осталось 2 дн 4 ч" for a deadline in ms since the epoch.
+export function deadlineText(deadline, { left = true } = {}) {
+  const when = new Date(deadline).toLocaleString(localeTag(), { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  const text = tr('ход до {time}', { time: when });
+  return left ? `${text} · ${tr('осталось {left}', { left: timeLeft(deadline - Date.now()) })}` : text;
 }
 
 export function empty(iconName, title, text, action = null) {

@@ -4,7 +4,7 @@ import { icon } from './icons.js';
 import { api, Socket } from './net.js';
 import { sound, unlockAudio } from './sound.js';
 import { app } from './state.js';
-import { avatar, closeAllSheets, fill, goBack, h, languageSheet, sheet, toast } from './ui.js';
+import { avatar, closeAllSheets, fill, goBack, h, languageSheet, sheet, tcDays, tcLabel, toast } from './ui.js';
 import { applyDocumentLanguage, lang, tr } from './i18n.js';
 import { showPending } from './announce.js';
 
@@ -206,8 +206,7 @@ export async function logout() {
 // -- global socket events
 
 function describeChallenge(ch) {
-  const tc = ch.tc ? ch.tc.name : tr('без часов');
-  return `${ch.rated ? tr('рейтинговая') : tr('товарищеская')}, ${tc}`;
+  return `${ch.rated ? tr('рейтинговая') : tr('товарищеская')}, ${tcLabel(ch.tc)}`;
 }
 
 function showChallenge(ch) {
@@ -265,11 +264,25 @@ function bindSocket() {
     ongoing.set(game.id, game);
     renderNav();
     if (app.me.bot) return;
-    if (location.hash !== `#/game/${game.id}`) location.hash = `#/game/${game.id}`;
+    if (location.hash === `#/game/${game.id}`) return;
+    // A correspondence game may start while a live one is being played: don't pull the player out of it.
+    if (tcDays(game.tc) && location.hash.startsWith('#/game/')) {
+      const opp = game.white.id === app.me.id ? game.black : game.white;
+      toast(tr('Заочная партия с {name} началась', { name: opp.name }), {
+        iconName: 'mail', timeout: 8000,
+        actions: [[tr('Открыть'), () => { location.hash = `#/game/${game.id}`; }, 'btn-primary']],
+      });
+      return;
+    }
+    location.hash = `#/game/${game.id}`;
   });
   s.on('gameMove', (msg) => {
     const g = ongoing.get(msg.game);
-    if (g) { g.turn = msg.turn; renderNav(); }
+    if (g) {
+      Object.assign(g, { turn: msg.turn, fen: msg.fen, deadline: msg.deadline ?? null });
+      if (msg.uci) g.lastMove = msg.uci;
+      renderNav();
+    }
   });
   s.on('takeback', (msg) => { if (ongoing.has(msg.game)) { ongoing.set(msg.game, msg.state); renderNav(); } });
   s.on('gameEnd', (msg) => {

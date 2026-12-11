@@ -30,7 +30,8 @@ from .bots import BotManager, builtin_specs, validate_profiles
 from .db import Database
 from .identity import DEVICE_COOKIE, DEVICE_TTL, DeviceIds, SlidingLimit, client_key, is_local
 from .engines import ASSIST, EVAL, EngineService, EngineSpec
-from .game import GameError, LiveGame, Player, TimeControl, color_name, row_extra, row_profile, row_to_json, row_to_pgn
+from .game import (CORRESPONDENCE_RESTART_GRACE, GameError, LiveGame, Player, TimeControl, color_name, row_extra,
+                   row_profile, row_to_json, row_to_pgn, tc_from_row)
 from .hub import Conn, Hub
 from .lobby import Challenge, Seek, SeekPool, assign_colors
 from .puzzles import check_solution, next_expected, pick, puzzle_json, solution_moves
@@ -80,6 +81,7 @@ MAX_SOCKETS_PER_IP = 40              # WebSocket connections from one public add
 LOGINS_PER_CLIENT = 10               # sign-in and registration attempts per minute from one device or address
 LOGINS_ANONYMOUS = 30                # ... and from everyone the server cannot tell apart, together
 REGISTRATIONS_PER_DEVICE = 5         # new accounts from one device in a day
+TIMER_RECHECK = 3600.0               # longest sleep of a game timer (correspondence deadlines are days away)
 
 
 @dataclass
@@ -358,6 +360,8 @@ class ChessServer:
                 self.db.update_game(row["id"], status="aborted", ended_at=time.time())
                 continue
             self.games[game.id] = game
+            if game.ensure_time_left(CORRESPONDENCE_RESTART_GRACE):
+                self._persist(game)   # the deadline passed (or nearly) while the server was down
             for color in (WHITE, BLACK):
                 self.bots.attach(game, color)
             self._schedule(game)
@@ -699,7 +703,7 @@ class ChessServer:
                 "whiteRating": row["white_rating"], "blackRating": row["black_rating"],
                 "whiteDiff": row["white_diff"], "blackDiff": row["black_diff"], "rated": bool(row["rated"]),
                 "perf": row["perf"],
-                "tc": TimeControl(row["tc_base"], row["tc_inc"]).name if row["tc_base"] is not None else None,
+                "tc": tc.name if (tc := tc_from_row(row)) else None,
                 "status": row["status"], "result": row["result"],
                 "plies": len((row["moves"] or "").split()), "createdAt": int(row["created_at"] * 1000),
                 "voided": bool(row_extra(row).get("voided"))}
@@ -910,7 +914,8 @@ class ChessServer:
         return [{"id": g.id, "white": g.white.to_json(), "black": g.black.to_json(), "rated": g.rated,
                  "tc": g.tc.to_json() if g.tc else None, "perf": g.perf, "ply": g.ply, "fen": g.board.fen(),
                  "lastMove": g.moves[-1] if g.moves else None, "clock": g.clock_json(now)}
-                for g in sorted(self.games.values(), key=lambda g: -g.created_at)[:60]]
+                for g in sorted(self.games.values(), key=lambda g: -g.created_at)
+                if not g.correspondence][:60]   # correspondence games sit for days: not for TV
 
     async def http_live(self, req: Request) -> Response:
         return Response.json(self._live_list())
@@ -1676,6 +1681,9 @@ class ChessServer:
             self.fairplay.check(user)
             if self.fairplay.active_ban(dest["id"]) is not None:
                 raise GameError("opponent_matchmaking_banned", "этот игрок сейчас не может играть на рейтинг")
+        if dest["builtin"] and tc is not None and tc.correspondence:
+            # A server bot would hold one of its few game slots for days.
+            raise GameError("bot_no_correspondence", "боты сервера не играют заочно")
         if dest["builtin"] and not self.bots.can_accept(dest["username"]):
             raise GameError("bot_busy", "бот сейчас занят, попробуйте позже")
         perf = tc.perf if tc else "correspondence"
@@ -1793,13 +1801,14 @@ class ChessServer:
     async def play_move(self, game: LiveGame, color: int, text: str) -> None:
         status, outcome = game.make_move(color, text)
         if status == "flag":
-            await self._flag(game)
+            await self._time_up(game)
             return
         self._persist(game)
         await self.hub.to_room(f"game:{game.id}", {
             "t": "gameMove", "game": game.id, "ply": game.ply, "uci": game.moves[-1], "san": game.sans[-1],
             "fen": game.board.fen(), "turn": color_name(game.turn), "check": game.board.is_check(),
-            "clock": game.clock_json(), "legal": game.legal_moves() if outcome is None else [],
+            "clock": game.clock_json(), "deadline": game.deadline_ms(),
+            "legal": game.legal_moves() if outcome is None else [],
             "drawOffer": color_name(game.draw_offer)})
         if outcome is not None:
             await self.end_game(game, OUTCOME_STATUS[outcome.termination], outcome.winner)
@@ -1810,7 +1819,7 @@ class ChessServer:
     def _persist(self, game: LiveGame) -> None:
         self.db.update_game(game.id, moves=" ".join(game.moves), clock_log=" ".join(map(str, game.clock_log)),
                             clock_white=game.clock[WHITE] if game.clock else None,
-                            clock_black=game.clock[BLACK] if game.clock else None)
+                            clock_black=game.clock[BLACK] if game.clock else None, deadline=game.move_deadline)
 
     async def ws_resign(self, conn: Conn, msg: dict):
         game, color = self._game_and_color(conn, msg)
@@ -2017,7 +2026,7 @@ class ChessServer:
                 await self.accept_challenge(user["id"], ch.id)
                 return None
         opponent = self.db.get_user(opponent_id)
-        tc = {"base": row["tc_base"], "inc": row["tc_inc"]} if row["tc_base"] is not None else None
+        tc = tc.to_json() if (tc := tc_from_row(row)) else None
         fen = row["initial_fen"] if row["initial_fen"] != STARTING_FEN else None
         their = row_profile(row, "black" if my_color == "white" else "white")
         mine = row_profile(row, my_color)
@@ -2056,7 +2065,9 @@ class ChessServer:
         if deadline is None:
             return
         loop = asyncio.get_running_loop()
-        delay = max(0.0, deadline - time.monotonic()) + 0.02
+        # Correspondence deadlines are days away: wake up now and then anyway, so a change of the
+        # wall clock (the Pi has no clock battery and sets its time over the network) is noticed.
+        delay = min(max(0.0, deadline - time.monotonic()) + 0.02, TIMER_RECHECK)
         self.timers[game.id] = loop.call_later(delay, lambda: self._spawn(self._on_timer(game.id)))
 
     async def _on_timer(self, game_id: str) -> None:
@@ -2069,6 +2080,10 @@ class ChessServer:
         if time.monotonic() < deadline:
             self._schedule(game)
             return
+        await self._time_up(game)
+
+    async def _time_up(self, game: LiveGame) -> None:
+        """The side to move ran out of time: abort before both first moves, otherwise a loss on time."""
         if game.ply < 2:
             await self.end_game(game, "aborted", None)
         else:
@@ -2079,7 +2094,8 @@ class ChessServer:
         winner = loser ^ 1
         if not game.board.has_mating_material(winner):
             winner = None
-        game.clock[loser] = 0
+        if game.clock is not None:
+            game.clock[loser] = 0
         await self.end_game(game, "timeout", winner)
 
     def _kick_bot(self, game: LiveGame) -> None:
