@@ -37,6 +37,7 @@ from .lobby import Challenge, Seek, SeekPool, assign_colors
 from .puzzles import check_solution, next_expected, pick, puzzle_json, solution_moves
 from .tournaments import DEFAULT_ARENA_GAMES, TournamentDirector
 from .announcements import Announcements
+from .support import Support
 from .watch import Watch
 from .fairplay import BAN_MAX, FairPlay
 from .invites import Invites
@@ -222,6 +223,7 @@ class ChessServer:
         self.tournaments = TournamentDirector(self)
         self.watch = Watch(self)
         self.announcements = Announcements(self)
+        self.support = Support(self)
         self.fairplay = FairPlay(self)
         self.push = Push(self)
         self.invites = Invites(self)
@@ -565,6 +567,7 @@ class ChessServer:
         self.announcements.register(r)
         self.push.register(r)
         self.invites.register(r)
+        self.support.register(r)
 
     @staticmethod
     async def _redirect(location: str) -> Response:

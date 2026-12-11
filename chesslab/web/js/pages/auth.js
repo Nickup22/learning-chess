@@ -15,7 +15,8 @@ export async function render(main, [mode], ctx) {
   const form = h('form', { class: 'form' }, name, pass,
     register ? h('p', { class: 'faint', style: { fontSize: '.85rem', margin: '0' } }, tr('Имя: 2–20 латинских букв, цифр, «_» или «-». Пароль — от 6 символов.')) : null,
     register ? h('p', { class: 'faint', style: { fontSize: '.85rem', margin: '0' } }, tr('Администрация видит партии, сообщения (в том числе личные), IP-адреса и журнал входов — это нужно для модерации.')) : null,
-    submit);
+    submit,
+    register ? null : h('a', { href: '#/forgot', class: 'faint', style: { textAlign: 'center', fontSize: '.9rem' } }, tr('Забыли пароль?')));
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     submit.disabled = true;

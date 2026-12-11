@@ -301,6 +301,7 @@ class Watch:
                       for n in self.db.notes(row["id"])],
             "audit": [self._audit_json(a) for a in self.db.audit(target=row["username"], limit=20)],
             "fairPlay": s.fairplay.dossier(row["id"]),
+            "support": s.support.dossier(row),
         }
         return Response.json(data)
 
