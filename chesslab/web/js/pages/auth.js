@@ -2,6 +2,7 @@
 
 import { signedIn } from '../app.js';
 import { api } from '../net.js';
+import { takeReturn } from '../return.js';
 import { h, toast } from '../ui.js';
 import { tr } from '../i18n.js';
 
@@ -22,7 +23,8 @@ export async function render(main, [mode], ctx) {
       const data = await api('POST', register ? '/api/register' : '/api/login', { username: name.value.trim(), password: pass.value });
       await signedIn(data.user);
       toast(register ? tr('Добро пожаловать, {name}!', { name: data.user.name }) : tr('С возвращением, {name}', { name: data.user.name }), { kind: 'success' });
-      location.hash = '#/';
+      // back to the challenge link the visitor opened before signing in, if any
+      location.hash = takeReturn() || '#/';
     } catch (err) {
       toast(err.message, { kind: 'error' });
     } finally {
