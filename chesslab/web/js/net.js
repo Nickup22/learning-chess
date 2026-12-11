@@ -3,7 +3,10 @@ import { tr } from './i18n.js';
 
 export async function api(method, path, body) {
   const opts = { method, credentials: 'same-origin', headers: {} };
-  if (body !== undefined) {
+  if (body instanceof Blob) {
+    opts.headers['Content-Type'] = body.type;
+    opts.body = body;
+  } else if (body !== undefined) {
     opts.headers['Content-Type'] = 'application/json';
     opts.body = JSON.stringify(body);
   }

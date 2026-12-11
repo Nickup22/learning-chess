@@ -176,13 +176,27 @@ export function userLink(name, extra = {}) {
   return h('a', { class: 'user-link', href: `#/@/${encodeURIComponent(name)}`, ...extra }, name);
 }
 
+// Pictures people changed in this tab: the new version goes into the address so the browser does not
+// show the old one from its cache.
+const avatarVersions = new Map();
+export function avatarChanged(name, version) { avatarVersions.set(name, version || Date.now()); }
+
+// The letter on a colour from the name, with the person's picture over it when they uploaded one
+// (the server answers a transparent dot otherwise, so the letter stays visible).
 export function avatar(name, { bot = false, size = '' } = {}) {
   const letter = (name || '?').slice(0, 1).toUpperCase();
   let hash = 0;
   for (const ch of name || '') hash = (hash * 31 + ch.charCodeAt(0)) >>> 0;
   const hue = hash % 360;
-  return h('span', { class: `avatar ${size} ${bot ? 'bot' : ''}`, style: { '--hue': hue }, 'aria-hidden': 'true' },
+  const el = h('span', { class: `avatar ${size} ${bot ? 'bot' : ''}`, style: { '--hue': hue }, 'aria-hidden': 'true' },
     bot ? icon('bot') : letter);
+  if (name) {
+    const v = avatarVersions.get(name);
+    const img = h('img', { src: `/api/users/${encodeURIComponent(name)}/avatar${v ? `?v=${v}` : ''}`, alt: '', loading: 'lazy', decoding: 'async' });
+    img.addEventListener('error', () => img.remove());
+    el.append(img);
+  }
+  return el;
 }
 
 export function profileChip(profile) {

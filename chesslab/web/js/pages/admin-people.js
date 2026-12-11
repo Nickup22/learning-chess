@@ -137,6 +137,7 @@ async function dossier(body, name, ctx) {
             u.banned ? h('button', { class: 'btn btn-secondary btn-small', onclick: unban }, tr('Разблокировать'))
               : h('button', { class: 'btn btn-danger btn-small', onclick: ban }, tr('Заблокировать')),
             h('button', { class: 'btn btn-secondary btn-small', onclick: kick }, tr('Вывести из аккаунта')),
+            u.avatar ? h('button', { class: 'btn btn-secondary btn-small', onclick: () => act(() => api('DELETE', `/api/admin/users/${encodeURIComponent(name)}/avatar`), tr('Аватар убран')) }, tr('Убрать аватар')) : null,
           ])),
       h('div', { class: 'stat-grid' },
         stat(tr('Зарегистрирован'), fmtTime(u.createdAt)),
@@ -149,7 +150,7 @@ async function dossier(body, name, ctx) {
         h('div', { class: 'grow' }, h('div', { class: 'title' }, ipLink(c.ip)),
           h('div', { class: 'sub' }, `${deviceText(c.device)} · ${tr('с {time}', { time: fmtTime(c.since) })}`),
           c.games.map((id) => h('a', { class: 'sub', href: `#/game/${id}`, style: { display: 'block' } }, tr('смотреть партию {id}', { id })))))))) : null,
-      notesCard(), sameDeviceCard(), addressesCard(), relatedCard(), sessionsCard(), historyCard(), gamesCard(), messagesCard(), auditCard());
+      notesCard(), fairPlayCard(), sameDeviceCard(), addressesCard(), relatedCard(), sessionsCard(), historyCard(), gamesCard(), messagesCard(), auditCard());
   }
 
   function stat(label, value, sub = null) {
@@ -187,6 +188,36 @@ async function dossier(body, name, ctx) {
         h('div', { class: 'grow' }, h('div', { class: 'title' }, r.name, ' ', r.banned ? h('span', { class: 'chip chip-danger' }, tr('заблокирован')) : null),
           h('div', { class: 'sub' }, r.addresses.join(', '))),
         icon('next')))));
+  }
+
+  function fairPlayCard() {
+    const fp = d.fairPlay;
+    if (!fp || d.user.bot) return null;
+    const why = (r) => ({ engine: tr('похоже на движок'), same_device: tr('партии с аккаунтом с того же устройства'), admin: tr('решение администратора') }[r] || r);
+    const closeSearch = () => {
+      let hours = '24';
+      const reason = h('input', { type: 'text', maxlength: '300', placeholder: tr('Причина (видна игроку)') });
+      sheet(tr('Закрыть {name} поиск соперника?', { name }), h('div', { class: 'form' },
+        h('p', { class: 'muted' }, tr('Боты, задачи и товарищеские партии с друзьями останутся доступны.')),
+        segmented([['24', tr('сутки')], ['72', tr('3 дня')], ['168', tr('неделя')]], hours, (v) => { hours = v; }), reason), [
+        [tr('Отмена'), () => {}, 'secondary'],
+        [tr('Закрыть поиск'), () => act(() => api('POST', `/api/admin/users/${encodeURIComponent(name)}/matchmaking-ban`, { hours: Number(hours), reason: reason.value }), tr('Поиск закрыт')), 'danger'],
+      ]);
+    };
+    const lift = () => act(() => api('DELETE', `/api/admin/users/${encodeURIComponent(name)}/matchmaking-ban`), tr('Поиск открыт'));
+    const flagText = (f) => f.kind === 'engine'
+      ? tr('точность {acc}% за {n} ходов', { acc: f.data && f.data.accuracy, n: f.data && f.data.moves })
+      : tr('рейтинговая партия с аккаунтом с того же устройства');
+    return section(tr('Честная игра'),
+      fp.ban ? h('div', { class: 'chip chip-danger', style: { whiteSpace: 'normal', padding: '8px 12px' } },
+        tr('Поиск соперника закрыт до {time}', { time: fmtTime(fp.ban.until) }) + `: ${why(fp.ban.reason)}`) : null,
+      h('div', { class: 'row-wrap' }, fp.ban
+        ? h('button', { class: 'btn btn-secondary btn-small', onclick: lift }, tr('Открыть поиск соперника'))
+        : h('button', { class: 'btn btn-secondary btn-small', onclick: closeSearch }, tr('Закрыть поиск соперника'))),
+      fp.flags.length ? h('div', { class: 'list' }, fp.flags.map((f) => h(f.game ? 'a' : 'div', { class: 'list-item', href: f.game ? `#/game/${f.game}` : undefined },
+        icon(f.kind === 'engine' ? 'cpu' : 'users'),
+        h('div', { class: 'grow' }, h('div', { class: 'title' }, flagText(f)), h('div', { class: 'sub' }, fmtTime(f.ts)))))) :
+        h('p', { class: 'muted', style: { margin: 0 } }, tr('Подозрительных партий не было.')));
   }
 
   function sameDeviceCard() {

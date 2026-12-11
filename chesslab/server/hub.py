@@ -108,6 +108,15 @@ class Hub:
     def online_count(self) -> int:
         return len(self.users)
 
+    def people_online(self) -> int:
+        """Signed-in people with the site open now, bots left out."""
+        n = 0
+        for conns in self.users.values():
+            conn = next(iter(conns), None)
+            if conn is not None and conn.user is not None and not conn.user["is_bot"]:
+                n += 1
+        return n
+
     async def _emit(self, conns, msg: dict) -> None:
         if not conns:
             return
