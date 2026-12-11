@@ -37,6 +37,7 @@ from .puzzles import check_solution, next_expected, pick, puzzle_json, solution_
 from .tournaments import DEFAULT_ARENA_GAMES, TournamentDirector
 from .announcements import Announcements
 from .watch import Watch
+from .fairplay import BAN_MAX, FairPlay
 
 log = logging.getLogger("chesslab.server")
 
@@ -214,6 +215,7 @@ class ChessServer:
         self.tournaments = TournamentDirector(self)
         self.watch = Watch(self)
         self.announcements = Announcements(self)
+        self.fairplay = FairPlay(self)
 
         self.router = Router()
         self._register_routes()
@@ -374,6 +376,8 @@ class ChessServer:
                 "createdAt": int(row["created_at"] * 1000)}
         if me:
             data["admin"] = bool(row["is_admin"])
+            if not row["is_bot"]:
+                data["matchmakingBan"] = self.fairplay.ban_json(self.fairplay.active_ban(row["id"]))
         if ratings:
             data["ratings"] = {perf: self._rating_json(r) for perf, r in self.db.get_ratings(row["id"]).items()}
         if row["is_bot"]:
@@ -537,6 +541,10 @@ class ChessServer:
         r.add("POST", "/api/admin/bots/{name}/check", self.http_admin_bot_check)
         r.add("POST", "/api/admin/settings", self.http_admin_settings)
         r.add("POST", "/api/admin/users/{name}", self.http_admin_user)
+        r.add("GET", "/api/admin/fairplay", self.http_admin_fairplay)
+        r.add("POST", "/api/admin/users/{name}/matchmaking-ban", self.http_admin_mm_ban)
+        r.add("DELETE", "/api/admin/users/{name}/matchmaking-ban", self.http_admin_mm_lift)
+        r.add("POST", "/api/admin/games/{id}/void", self.http_admin_void_game)
         self.watch.register(r)
         self.announcements.register(r)
 
@@ -685,7 +693,8 @@ class ChessServer:
                 "perf": row["perf"],
                 "tc": TimeControl(row["tc_base"], row["tc_inc"]).name if row["tc_base"] is not None else None,
                 "status": row["status"], "result": row["result"],
-                "plies": len((row["moves"] or "").split()), "createdAt": int(row["created_at"] * 1000)}
+                "plies": len((row["moves"] or "").split()), "createdAt": int(row["created_at"] * 1000),
+                "voided": bool(row_extra(row).get("voided"))}
 
     async def http_user_games(self, req: Request) -> Response:
         row = self._get_user_or_404(req.params["name"])
@@ -795,6 +804,7 @@ class ChessServer:
                                    owner_id=owner)
         await self.hub.to_room(f"game:{game_id}", {"t": "analysis", "game": game_id,
                                                    "analysis": self.db.get_analysis(game_id)})
+        await self.fairplay.on_analysis(game_id, data)
 
     async def http_import(self, req: Request) -> Response:
         user = self._require_user(req)
@@ -1107,6 +1117,7 @@ class ChessServer:
         if msg.get("leave"):
             await self.tournaments.leave(t, user, user["id"], str(msg.get("profile") or ""))
         else:
+            self.fairplay.check(user)
             await self.tournaments.join(t, user, user, msg.get("profile"))
         return {"t": "tournament", "tournament": t.to_json(detail=True)}
 
@@ -1244,6 +1255,47 @@ class ChessServer:
         data = self.user_json(updated)
         data.update(admin=bool(updated["is_admin"]), disabled=bool(updated["disabled"]))
         return Response.json(data)
+
+    async def http_admin_fairplay(self, req: Request) -> Response:
+        self._require_admin(req)
+        fp = self.fairplay
+        return Response.json({"bans": [fp.ban_json(b) | {"user": b["username"]}
+                                       for b in self.db.matchmaking_bans(active=True)],
+                              "flags": [fp.flag_json(f) for f in self.db.flags(limit=100)]})
+
+    async def http_admin_mm_ban(self, req: Request) -> Response:
+        admin = self._require_admin(req)
+        row = self._get_user_or_404(req.params["name"])
+        if row["is_bot"]:
+            raise HttpError(400, "ботов не ограничивают в поиске соперника", "invalid")
+        body = req.json()
+        hours = _int(body.get("hours"), 24, 1, int(BAN_MAX // 3600))
+        reason = _clean_text(body.get("reason", ""), 300) or "admin"
+        ban = await self.fairplay.ban(row["id"], reason, hours * 3600, by_admin=admin["username"])
+        self.watch.audit(admin, "matchmaking_ban", row["username"], {"hours": hours, "reason": reason})
+        return Response.json({"ban": self.fairplay.ban_json(ban)})
+
+    async def http_admin_mm_lift(self, req: Request) -> Response:
+        admin = self._require_admin(req)
+        row = self._get_user_or_404(req.params["name"])
+        n = await self.fairplay.lift(row["id"], admin["username"])
+        if n:
+            self.watch.audit(admin, "matchmaking_unban", row["username"])
+            self.watch.record("matchmaking_unban", user_id=row["id"], username=row["username"],
+                              data={"by": admin["username"]})
+        return Response.json({"lifted": n})
+
+    async def http_admin_void_game(self, req: Request) -> Response:
+        admin = self._require_admin(req)
+        game_id = req.params["id"]
+        if game_id in self.games:
+            raise HttpError(409, "партия ещё идёт", "game_in_progress")
+        if self.db.get_game(game_id) is None:
+            raise HttpError(404, "партия не найдена", "not_found")
+        done = await self.fairplay.void_game(game_id, "admin")
+        if done:
+            self.watch.audit(admin, "void_game", game_id)
+        return Response.json({"voided": done})
 
     # ------------------------------------------------------------------ WebSocket
 
@@ -1406,6 +1458,7 @@ class ChessServer:
         user = self._need_user(conn)
         if user["is_bot"]:
             return await self._bot_seek(user, msg)
+        self.fairplay.check(user)
         tc = TimeControl.parse(msg.get("tc"))
         rated = bool(msg.get("rated")) and tc is not None
         color = msg.get("color", "random")
@@ -1471,6 +1524,11 @@ class ChessServer:
             raise GameError("not_found", "заявка уже снята")
         if seek.user_id == user["id"]:
             raise GameError("bad_request", "нельзя принять свою заявку")
+        self.fairplay.check(user)
+        if self.fairplay.active_ban(seek.user_id) is not None:
+            self.seeks.remove(seek.id)
+            self._lobby_dirty = True
+            raise GameError("not_found", "заявка уже снята")
         if seek.rating_range is not None:
             perf_rating = self.db.get_rating(user["id"], seek.perf)["rating"]
             if not seek.rating_range[0] <= perf_rating <= seek.rating_range[1]:
@@ -1523,6 +1581,7 @@ class ChessServer:
             for user_id in [u for u, q in self._chat_times.items() if not q or now - q[-1] > 60]:
                 del self._chat_times[user_id]
             await self.engines.reap()
+            self.fairplay.pump_reviews()
             if self._bots_file_mtime() != self._bots_mtime:
                 log.info("bots file changed, reloading")
                 self.reload_bots()
@@ -1559,6 +1618,10 @@ class ChessServer:
             if fen == STARTING_FEN:
                 fen = None
         rated = rated and tc is not None and fen is None
+        if rated and not dest["is_bot"]:
+            self.fairplay.check(user)
+            if self.fairplay.active_ban(dest["id"]) is not None:
+                raise GameError("opponent_matchmaking_banned", "этот игрок сейчас не может играть на рейтинг")
         if dest["builtin"] and not self.bots.can_accept(dest["username"]):
             raise GameError("bot_busy", "бот сейчас занят, попробуйте позже")
         perf = tc.perf if tc else "correspondence"
@@ -1583,8 +1646,13 @@ class ChessServer:
         ch = self.challenges.get(challenge_id)
         if ch is None or ch.dest_id != user_id:
             raise GameError("not_found", "вызов не найден")
-        del self.challenges[challenge_id]
         challenger, dest = self.db.get_user(ch.challenger_id), self.db.get_user(ch.dest_id)
+        if ch.rated and not challenger["is_bot"] and not dest["is_bot"]:
+            self.fairplay.check(dest)
+            if self.fairplay.active_ban(challenger["id"]) is not None:
+                del self.challenges[challenge_id]
+                raise GameError("opponent_matchmaking_banned", "этот игрок сейчас не может играть на рейтинг")
+        del self.challenges[challenge_id]
         challenger_white = assign_colors(ch.color, "random")
         if challenger_white:
             white, black, profiles = challenger, dest, (ch.challenger_profile, ch.dest_profile)
@@ -1997,11 +2065,19 @@ class ChessServer:
                             white_diff=game.rating_diff[0] if game.rating_diff else None,
                             black_diff=game.rating_diff[1] if game.rating_diff else None)
         self.games.pop(game.id, None)
+        voided = False
+        if ratings is not None:
+            try:
+                await self.fairplay.on_game_end(game.id)
+                voided = bool(row_extra(self.db.get_game(game.id)).get("voided"))
+            except Exception:
+                log.exception("fair play check failed for game %s", game.id)
         await self.hub.to_room(f"game:{game.id}", {
             "t": "gameEnd", "game": game.id, "status": game.status, "result": game.result,
             "winner": color_name(game.winner), "clock": game.clock_json(),
-            "ratingDiff": {"white": game.rating_diff[0], "black": game.rating_diff[1]} if game.rating_diff else None,
-            "ratings": ratings})
+            "ratingDiff": {"white": game.rating_diff[0], "black": game.rating_diff[1]}
+            if game.rating_diff and not voided else None,
+            "ratings": None if voided else ratings, "voided": voided})
         self._lobby_dirty = True
         await self.bots.detach_game(game.id)
         if game.extra.get("tournament"):

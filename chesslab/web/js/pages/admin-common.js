@@ -82,6 +82,8 @@ export function eventText(e) {
     case 'make_admin': return tr('назначен администратором ({by})', { by: d.by });
     case 'remove_admin': return tr('лишён прав администратора ({by})', { by: d.by });
     case 'kicked': return tr('выведен из всех сессий ({by})', { by: d.by });
+    case 'matchmaking_ban': return tr('поиск соперника закрыт до {time}', { time: fmtTime(d.until) });
+    case 'matchmaking_unban': return tr('поиск соперника открыт ({by})', { by: d.by });
     default: return e.kind;
   }
 }
@@ -89,7 +91,7 @@ export function eventText(e) {
 export const EVENT_ICONS = {
   register: 'plus', login: 'user', login_failed: 'alert', logout: 'logout', connect: 'eye', ip_change: 'refresh',
   profile: 'settings', token_create: 'key', token_delete: 'key', bot_upgrade: 'bot', ban: 'shield', unban: 'shield',
-  make_admin: 'shield', remove_admin: 'shield', kicked: 'logout', game_start: 'tab-play', game_end: 'flag', chat: 'chat',
+  make_admin: 'shield', remove_admin: 'shield', kicked: 'logout', matchmaking_ban: 'shield', matchmaking_unban: 'shield', game_start: 'tab-play', game_end: 'flag', chat: 'chat',
 };
 
 const AUDIT = {
@@ -99,12 +101,15 @@ const AUDIT = {
   remove_admin: tr('снял права администратора'), revoke_session: tr('закрыл сессию'),
   announce: tr('опубликовал объявление'), announce_on: tr('включил объявление'), announce_off: tr('выключил объявление'),
   announce_delete: tr('удалил объявление'),
+  matchmaking_ban: tr('закрыл поиск соперника'), matchmaking_unban: tr('открыл поиск соперника'),
+  void_game: tr('отменил рейтинг партии'),
 };
 
 export function auditText(a) {
   const d = a.data || {};
   let text = AUDIT[a.action] || a.action;
   if (a.action === 'ban' && d.reason) text += `: ${d.reason}`;
+  if (a.action === 'matchmaking_ban' && d.hours) text += ` (${tr('{n} ч', { n: d.hours })}${d.reason ? `: ${d.reason}` : ''})`;
   if (a.action === 'read_private' && d.with) text += ` (${tr('с {name}', { name: d.with })})`;
   if (a.action === 'read_private' && d.search) text += ` (${tr('поиск «{q}»', { q: d.search })})`;
   if (a.action === 'read_private' && d.feed) text += ` (${tr('лента')})`;

@@ -257,6 +257,30 @@ MIGRATIONS = [
     CREATE INDEX events_device ON events(device, id);
     ALTER TABLE tokens ADD COLUMN device TEXT;
     """,
+    # 7: fair play: suspicious games and temporary matchmaking bans (see server/fairplay.py)
+    """
+    CREATE TABLE fair_play_flags (
+        id INTEGER PRIMARY KEY,
+        ts REAL NOT NULL,
+        user_id INTEGER NOT NULL,
+        game_id TEXT,
+        kind TEXT NOT NULL,
+        data TEXT
+    );
+    CREATE INDEX fair_play_flags_user ON fair_play_flags(user_id, ts);
+    CREATE INDEX fair_play_flags_game ON fair_play_flags(game_id);
+    CREATE TABLE matchmaking_bans (
+        id INTEGER PRIMARY KEY,
+        user_id INTEGER NOT NULL,
+        created_at REAL NOT NULL,
+        until REAL NOT NULL,
+        reason TEXT NOT NULL,
+        by_admin TEXT,
+        lifted_at REAL,
+        lifted_by TEXT
+    );
+    CREATE INDEX matchmaking_bans_user ON matchmaking_bans(user_id, until);
+    """,
 ]
 
 
@@ -674,6 +698,65 @@ class Database:
                WHERE x.user_id = ? AND y.user_id = ? AND x.device IS NOT NULL AND x.ts > ? AND y.ts > ?
                  AND x.kind != 'login_failed' AND y.kind != 'login_failed' LIMIT 1""",
             (a, b, since, since)) is not None
+
+    # -- fair play ---------------------------------------------------------------
+
+    def add_flag(self, user_id: int, kind: str, game_id: str | None = None, data: dict | None = None) -> int:
+        cur = self.conn.execute(
+            "INSERT INTO fair_play_flags (ts, user_id, game_id, kind, data) VALUES (?,?,?,?,?)",
+            (time.time(), user_id, game_id, kind, json.dumps(data, ensure_ascii=False) if data else None))
+        return cur.lastrowid
+
+    def flags(self, user_id: int | None = None, kind: str | None = None, since: float = 0.0, limit: int = 100):
+        sql = """SELECT f.*, u.username FROM fair_play_flags f LEFT JOIN users u ON u.id = f.user_id
+                 WHERE f.ts > ?"""
+        args: list = [since]
+        if user_id is not None:
+            sql += " AND f.user_id = ?"
+            args.append(user_id)
+        if kind is not None:
+            sql += " AND f.kind = ?"
+            args.append(kind)
+        return self._all(sql + " ORDER BY f.id DESC LIMIT ?", args + [limit])
+
+    def game_flagged(self, game_id: str, user_id: int, kind: str) -> bool:
+        return self._one("SELECT 1 FROM fair_play_flags WHERE game_id = ? AND user_id = ? AND kind = ?",
+                         (game_id, user_id, kind)) is not None
+
+    def add_matchmaking_ban(self, user_id: int, until: float, reason: str, by_admin: str | None = None) -> int:
+        cur = self.conn.execute(
+            "INSERT INTO matchmaking_bans (user_id, created_at, until, reason, by_admin) VALUES (?,?,?,?,?)",
+            (user_id, time.time(), until, reason, by_admin))
+        return cur.lastrowid
+
+    def active_matchmaking_ban(self, user_id: int, now: float | None = None):
+        return self._one(
+            """SELECT * FROM matchmaking_bans WHERE user_id = ? AND lifted_at IS NULL AND until > ?
+               ORDER BY until DESC LIMIT 1""", (user_id, time.time() if now is None else now))
+
+    def matchmaking_bans(self, user_id: int | None = None, active: bool = False, limit: int = 100):
+        sql = """SELECT b.*, u.username FROM matchmaking_bans b LEFT JOIN users u ON u.id = b.user_id WHERE 1"""
+        args: list = []
+        if user_id is not None:
+            sql += " AND b.user_id = ?"
+            args.append(user_id)
+        if active:
+            sql += " AND b.lifted_at IS NULL AND b.until > ?"
+            args.append(time.time())
+        return self._all(sql + " ORDER BY b.id DESC LIMIT ?", args + [limit])
+
+    def lift_matchmaking_bans(self, user_id: int, by: str) -> int:
+        cur = self.conn.execute(
+            "UPDATE matchmaking_bans SET lifted_at = ?, lifted_by = ? WHERE user_id = ? AND lifted_at IS NULL "
+            "AND until > ?", (time.time(), by, user_id, time.time()))
+        return cur.rowcount
+
+    def undo_rating(self, user_id: int, perf: str, diff: int, outcome: str, profile: str = "") -> None:
+        """Take one game's effect back from a rating: its points and its line in the win/loss/draw count."""
+        col = {"win": "wins", "loss": "losses", "draw": "draws"}[outcome]
+        self.conn.execute(
+            f"""UPDATE ratings SET rating = rating - ?, games = MAX(games - 1, 0), {col} = MAX({col} - 1, 0)
+                WHERE user_id = ? AND perf = ? AND profile = ?""", (diff, user_id, perf, profile or ""))
 
     def user_sessions(self, user_id: int):
         return self._all("SELECT id, kind, name, created_at, expires_at, last_used, ip, ua, last_ip, last_ua, device "

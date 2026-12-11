@@ -391,6 +391,7 @@ def row_to_json(row, analysis: dict | None = None) -> dict:
         "endedAt": int(row["ended_at"] * 1000) if row["ended_at"] else None,
         "assists": bool(row_extra(row).get("assists")),
         "tournament": row_extra(row).get("tournament"),
+        "voided": bool(row_extra(row).get("voided")),
     }
     if row["headers"]:
         data["headers"] = json.loads(row["headers"])

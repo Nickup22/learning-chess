@@ -525,6 +525,7 @@ export async function render(main, [id], ctx) {
     const body = h('div', { class: 'result-card' },
       h('div', { class: 'result-title ' + (won ? 'win' : lost ? 'loss' : '') }, title),
       h('div', { class: 'result-reason' }, STATUS_TEXT[game.status] || game.status),
+      game.voided ? h('div', { class: 'result-reason' }, tr('Рейтинг за эту партию не засчитан: проверка честной игры')) : null,
       h('div', { class: 'result-players' }, rp('white'), h('span', { class: 'vs' }, game.result === '1/2-1/2' ? '½–½' : game.result), rp('black')));
     const buttons = [];
     if (game.status !== 'aborted' && game.moves.length) {
@@ -564,7 +565,7 @@ export async function render(main, [id], ctx) {
 
   function onGameEnd(m) {
     if (m.game !== game.id) return;
-    Object.assign(game, { status: m.status, result: m.result, winner: m.winner, ratingDiff: m.ratingDiff, legal: [] });
+    Object.assign(game, { status: m.status, result: m.result, winner: m.winner, ratingDiff: m.ratingDiff, voided: !!m.voided, legal: [] });
     if (m.ratings && myColor) {
       game.white.rating = m.ratings.white;
       game.black.rating = m.ratings.black;
