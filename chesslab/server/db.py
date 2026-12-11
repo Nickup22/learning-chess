@@ -250,6 +250,13 @@ MIGRATIONS = [
         PRIMARY KEY (announcement_id, user_id)
     );
     """,
+    # 6: the device each event and session came from: a signed cookie, because behind a tunnel every
+    #    visitor has the same address (see server/identity.py)
+    """
+    ALTER TABLE events ADD COLUMN device TEXT;
+    CREATE INDEX events_device ON events(device, id);
+    ALTER TABLE tokens ADD COLUMN device TEXT;
+    """,
 ]
 
 
@@ -424,11 +431,11 @@ class Database:
     # -- tokens --------------------------------------------------------------------
 
     def add_token(self, token_hash: str, user_id: int, kind: str, name: str = "", expires_at: float | None = None,
-                  ip: str | None = None, ua: str | None = None) -> int:
+                  ip: str | None = None, ua: str | None = None, device: str | None = None) -> int:
         cur = self.conn.execute(
-            "INSERT INTO tokens (token_hash, user_id, kind, name, created_at, expires_at, ip, ua, last_ip, last_ua) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?)",
-            (token_hash, user_id, kind, name, time.time(), expires_at, ip, ua, ip, ua))
+            "INSERT INTO tokens (token_hash, user_id, kind, name, created_at, expires_at, ip, ua, last_ip, last_ua, "
+            "device) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            (token_hash, user_id, kind, name, time.time(), expires_at, ip, ua, ip, ua, device))
         return cur.lastrowid
 
     def user_for_token(self, token_hash: str):
@@ -587,11 +594,11 @@ class Database:
     # -- what administrators see: events, addresses, messages, notes, audit -------------------
 
     def add_event(self, kind: str, user_id: int | None = None, username: str | None = None, ip: str | None = None,
-                  ua: str | None = None, data: dict | None = None) -> int:
+                  ua: str | None = None, data: dict | None = None, device: str | None = None) -> int:
         return self.conn.execute(
-            "INSERT INTO events (ts, user_id, username, kind, ip, ua, data) VALUES (?,?,?,?,?,?,?)",
+            "INSERT INTO events (ts, user_id, username, kind, ip, ua, data, device) VALUES (?,?,?,?,?,?,?,?)",
             (time.time(), user_id, username, kind, ip, (ua or "")[:300] or None,
-             json.dumps(data, ensure_ascii=False, separators=(",", ":")) if data else None)).lastrowid
+             json.dumps(data, ensure_ascii=False, separators=(",", ":")) if data else None, device)).lastrowid
 
     def events(self, user_id: int | None = None, kinds=None, ip: str | None = None, before: int | None = None,
                since: float | None = None, limit: int = 100, before_ts: float | None = None):
@@ -640,8 +647,36 @@ class Database:
                FROM events e JOIN users u ON u.id = e.user_id WHERE e.ip = ? AND u.is_bot = 0
                GROUP BY u.id ORDER BY last DESC LIMIT 100""", (ip,))
 
+    def user_devices(self, user_id: int):
+        """Every device (browser) the account was used on: first and last time and how often."""
+        return self._all(
+            """SELECT device, COUNT(*) AS n, MIN(ts) AS first, MAX(ts) AS last FROM events
+               WHERE user_id = ? AND device IS NOT NULL AND kind != 'login_failed'
+               GROUP BY device ORDER BY last DESC LIMIT 50""", (user_id,))
+
+    def accounts_on_devices(self, user_id: int, devices: list[str]):
+        """Other accounts used on any of these devices: on one browser, so most likely the same person
+        (or a family sharing a computer)."""
+        if not devices:
+            return []
+        marks = ", ".join("?" for _ in devices)
+        return self._all(
+            f"""SELECT u.id, u.username, u.disabled, u.last_seen, GROUP_CONCAT(DISTINCT e.device) AS devices,
+                       COUNT(*) AS n
+                FROM events e JOIN users u ON u.id = e.user_id
+                WHERE e.device IN ({marks}) AND e.user_id != ? AND e.kind != 'login_failed' AND u.is_bot = 0
+                GROUP BY u.id ORDER BY MAX(e.ts) DESC LIMIT 50""", list(devices) + [user_id])
+
+    def share_device(self, a: int, b: int, since: float = 0.0) -> bool:
+        """Have two accounts been used on the same device (since a time)?"""
+        return self._one(
+            """SELECT 1 FROM events x JOIN events y ON y.device = x.device
+               WHERE x.user_id = ? AND y.user_id = ? AND x.device IS NOT NULL AND x.ts > ? AND y.ts > ?
+                 AND x.kind != 'login_failed' AND y.kind != 'login_failed' LIMIT 1""",
+            (a, b, since, since)) is not None
+
     def user_sessions(self, user_id: int):
-        return self._all("SELECT id, kind, name, created_at, expires_at, last_used, ip, ua, last_ip, last_ua "
+        return self._all("SELECT id, kind, name, created_at, expires_at, last_used, ip, ua, last_ip, last_ua, device "
                          "FROM tokens WHERE user_id = ? ORDER BY COALESCE(last_used, created_at) DESC", (user_id,))
 
     def user_stats(self, user_id: int) -> dict:

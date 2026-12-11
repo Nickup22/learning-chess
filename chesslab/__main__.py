@@ -31,6 +31,7 @@ def cmd_serve(args) -> None:
                           extra_bots=extra, builtin_bots=not args.no_builtin_bots,
                           analysis_depth=args.analysis_depth, secure_cookies=args.secure_cookies,
                           public_url=args.public_url, allow_registration=not args.closed, trust_proxy=args.trust_proxy, workers=args.workers,
+                          proxy_protocol=args.proxy_protocol,
                           bots_file=args.bots, admin_api_tokens=args.admin_api_tokens)
     try:
         asyncio.run(run_server(config))
@@ -142,6 +143,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--closed", action="store_true", help="disable registration")
     p.add_argument("--trust-proxy", action="store_true",
                    help="behind a reverse proxy (nginx, Caddy): take client addresses from X-Forwarded-For")
+    p.add_argument("--proxy-protocol", action="store_true",
+                   help="behind a tunnel that sends the PROXY protocol (opentunnel route ... --proxy-protocol v1): "
+                        "take each visitor's address from it; only accepted from this machine")
     p.add_argument("--admin-api-tokens", action="store_true",
                    help="let API tokens use admin endpoints (by default only a sign-in on the site does)")
     p.set_defaults(func=cmd_serve)

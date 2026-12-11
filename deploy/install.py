@@ -418,6 +418,8 @@ def new_serve_args(args: argparse.Namespace, engine_rewrites: dict[str, list[str
         out.append("--closed")
     if args.trust_proxy:
         out.append("--trust-proxy")
+    if getattr(args, "proxy_protocol", False):
+        out.append("--proxy-protocol")
     if getattr(args, "admin_api_tokens", False):
         out.append("--admin-api-tokens")
     return out
@@ -710,6 +712,8 @@ def install(opts) -> None:
     check_engines({**commands, **{f"bots.json {n}": c for n, c in file_bots.items()}}, False, python)
 
     serve_args = new_serve_args(args, {k: v for k, v in commands.items() if k in rewritten})
+    if getattr(opts, "proxy_protocol", None):
+        serve_args = with_proxy_protocol(serve_args, opts.proxy_protocol == "on")
     state = {"version": 1, "installed_at": datetime.datetime.now().isoformat(timespec="seconds"),
              "old": {"pid": old["pid"] if old else None, "cmdline": old["cmdline"] if old else None,
                      "cwd": cwd, "user": owner, "unit_kind": old["unit_kind"] if old else None,
@@ -769,6 +773,12 @@ def install(opts) -> None:
     log("   rollback: sudo python3 /opt/chesslab/app/deploy/install.py rollback")
 
 
+def with_proxy_protocol(serve_args: list[str], on: bool) -> list[str]:
+    """The service's flags with --proxy-protocol switched on or off."""
+    out = [a for a in serve_args if a != "--proxy-protocol"]
+    return out + ["--proxy-protocol"] if on else out
+
+
 def update(state: dict, opts) -> None:
     log("Updating the installed service")
     if opts.dry_run:
@@ -777,12 +787,21 @@ def update(state: dict, opts) -> None:
         return
     python = state.get("python", PYTHON)
     sync_code(False, python)
+    old_args = list(state["serve_args"])
+    if getattr(opts, "proxy_protocol", None):
+        state["serve_args"] = with_proxy_protocol(state["serve_args"], opts.proxy_protocol == "on")
+        save_state(state)
+        log(f"   PROXY protocol from the tunnel: {opts.proxy_protocol}")
     write_unit(render_unit(state["serve_args"], state.get("verbose", False), state["port"], python))
     run(["systemctl", "restart", UNIT])
     if wait_healthy(state["host"], state["port"]):
         log("Done: the service runs the new code.")
         return
     log(journal_tail())
+    if state["serve_args"] != old_args:        # the previous code may not know a new flag
+        state["serve_args"] = old_args
+        save_state(state)
+        write_unit(render_unit(old_args, state.get("verbose", False), state["port"], python))
     if restore_previous_code():
         run(["systemctl", "restart", UNIT], check=False)
         ok = wait_healthy(state["host"], state["port"])
@@ -858,6 +877,9 @@ def main(argv=None) -> int:
     parser.add_argument("--yes", "-y", action="store_true", help="do not ask for confirmation")
     parser.add_argument("--from-db", help="database to move over when no server is running")
     parser.add_argument("--port", type=int, help="port when no server is running (default 8080)")
+    parser.add_argument("--proxy-protocol", choices=["on", "off"],
+                        help="take visitors' addresses from the tunnel's PROXY protocol header (turn it on here "
+                             "first, then in the tunnel: opentunnel route ... --proxy-protocol v1)")
     opts = parser.parse_args(argv)
     if opts.action == "check-engine":
         ok, detail = check_engine_here(json.loads(opts.engine))

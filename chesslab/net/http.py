@@ -15,6 +15,7 @@ from http import HTTPStatus
 from http.cookies import CookieError, SimpleCookie
 from urllib.parse import parse_qsl, quote, unquote, urlsplit
 
+from . import proxy
 from .websocket import WebSocket, accept_key
 
 log = logging.getLogger("chesslab.http")
@@ -197,8 +198,13 @@ class HttpServer:
     """Serves a Router; GET requests to ws_path upgrade to WebSocket and go to ws_handler(request, ws)."""
 
     def __init__(self, router: Router, ws_handler=None, ws_path: str = "/ws", max_body: int = 8 << 20,
-                 ws_max_message: int = 1 << 20):
+                 ws_max_message: int = 1 << 20, proxy_protocol: bool = False, proxy_trusted=proxy.loopback_only):
         self.router = router
+        # PROXY protocol: a tunnel in front of us may start each connection with the visitor's address.
+        # The header is optional (a health check from this machine sends none) and taken only from
+        # peers that proxy_trusted() accepts.
+        self.proxy_protocol = proxy_protocol
+        self.proxy_trusted = proxy_trusted
         self.ws_handler = ws_handler
         self.ws_path = ws_path
         self.max_body = max_body
@@ -227,10 +233,23 @@ class HttpServer:
         self._connections.add(task)
         peer = writer.get_extra_info("peername")
         remote = peer[0] if isinstance(peer, tuple) else "unix"
+        prefix = b""
         try:
+            if self.proxy_protocol:
+                try:
+                    prefix, visitor, had_header = await asyncio.wait_for(proxy.read_header(reader), KEEPALIVE_TIMEOUT)
+                except (asyncio.TimeoutError, proxy.ProxyHeaderError) as exc:
+                    log.debug("PROXY header from %s refused: %s", remote, exc)
+                    return
+                if had_header and not self.proxy_trusted(remote):
+                    log.warning("PROXY header from untrusted peer %s refused", remote)
+                    return
+                if visitor:
+                    remote = visitor
             while True:
                 try:
-                    request = await asyncio.wait_for(self._read_request(reader, remote), KEEPALIVE_TIMEOUT)
+                    request = await asyncio.wait_for(self._read_request(reader, remote, prefix), KEEPALIVE_TIMEOUT)
+                    prefix = b""
                 except asyncio.TimeoutError:
                     break
                 except HttpError as exc:
@@ -260,11 +279,11 @@ class HttpServer:
             except Exception:  # noqa: BLE001
                 pass
 
-    async def _read_request(self, reader: asyncio.StreamReader, remote: str) -> Request | None:
+    async def _read_request(self, reader: asyncio.StreamReader, remote: str, prefix: bytes = b"") -> Request | None:
         try:
-            raw = await reader.readuntil(b"\r\n\r\n")
+            raw = prefix + await reader.readuntil(b"\r\n\r\n")
         except asyncio.IncompleteReadError as exc:
-            if exc.partial.strip():
+            if (prefix + exc.partial).strip():
                 raise HttpError(400, "incomplete request") from None
             return None
         except asyncio.LimitOverrunError:

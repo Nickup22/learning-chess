@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import ipaddress
 import json
 import logging
 import os
@@ -29,6 +28,7 @@ from .analysis import (BOOK_MAX_PLY, AnalysisService, ReviewSettings, classify, 
 from . import botconfig
 from .bots import BotManager, builtin_specs, validate_profiles
 from .db import Database
+from .identity import DEVICE_COOKIE, DEVICE_TTL, DeviceIds, SlidingLimit, client_key, is_local
 from .engines import ASSIST, EVAL, EngineService, EngineSpec
 from .game import GameError, LiveGame, Player, TimeControl, color_name, row_extra, row_profile, row_to_json, row_to_pgn
 from .hub import Conn, Hub
@@ -73,7 +73,10 @@ LOGIN_FAILURES_PER_ACCOUNT = 20      # failed logins per account name ...
 LOGIN_FAILURE_WINDOW = 15 * 60       # ... within this many seconds; stops password guessing from many addresses
 MAX_CHALLENGES_PER_USER = 10         # open outgoing challenges
 MAX_ANALYSES_PER_USER = 3            # game reviews one (non-admin) account may have queued or running
-MAX_SOCKETS_PER_IP = 40              # WebSocket connections from one public address
+MAX_SOCKETS_PER_IP = 40              # WebSocket connections from one public address or one device
+LOGINS_PER_CLIENT = 10               # sign-in and registration attempts per minute from one device or address
+LOGINS_ANONYMOUS = 30                # ... and from everyone the server cannot tell apart, together
+REGISTRATIONS_PER_DEVICE = 5         # new accounts from one device in a day
 
 
 @dataclass
@@ -91,6 +94,7 @@ class ServerConfig:
     workers: int | None = None                # CPU slots for engine searches (default: cores - 1)
     bots_file: str | None = None              # server bots (default: bots.json next to the database)
     trust_proxy: bool = False                 # behind a reverse proxy: take the client address from X-Forwarded-For
+    proxy_protocol: bool = False              # behind a tunnel that sends the PROXY protocol (opentunnel --proxy-protocol)
     admin_api_tokens: bool = False            # let API tokens (not only a sign-in on the site) use admin powers
 
 
@@ -174,6 +178,7 @@ class ChessServer:
     def __init__(self, config: ServerConfig):
         self.config = config
         self.db = Database(config.db_path)
+        self.devices = DeviceIds(self.db)
         self.hub = Hub()
         self.games: dict[str, LiveGame] = {}
         self.timers: dict[str, asyncio.TimerHandle] = {}
@@ -182,7 +187,8 @@ class ChessServer:
         self.challenges: dict[str, Challenge] = {}
         self._background: set[asyncio.Task] = set()
         self._lobby_dirty = True
-        self._login_attempts: dict[str, deque] = defaultdict(deque)
+        self._login_attempts = SlidingLimit(LOGINS_PER_CLIENT, 60)
+        self._registrations = SlidingLimit(REGISTRATIONS_PER_DEVICE, 86400)
         self._login_failures: dict[str, deque] = defaultdict(deque)
         self._analysis_requests: dict[str, int] = {}   # game id -> user who asked for the review
         self._chat_times: dict[int, deque] = defaultdict(deque)
@@ -212,7 +218,7 @@ class ChessServer:
         self.router = Router()
         self._register_routes()
         self.static = StaticFiles(WEB_DIR)
-        self.http = HttpServer(self.router, self.ws_handler, ws_path="/ws")
+        self.http = HttpServer(self.router, self.ws_handler, ws_path="/ws", proxy_protocol=config.proxy_protocol)
         self._handlers = {
             "hello": self.ws_hello, "ping": self.ws_ping,
             "subscribe": self.ws_subscribe, "unsubscribe": self.ws_unsubscribe,
@@ -411,7 +417,8 @@ class ChessServer:
                       bool(row["is_bot"]), row["title"], ref)
 
     def client_ip(self, req: Request) -> str:
-        """The address of the person: the peer, or, behind our own reverse proxy, what the proxy saw."""
+        """The address of the person: the peer (or the visitor's address from a PROXY protocol header,
+        see net/proxy.py), or, behind our own reverse proxy, what the proxy saw."""
         if self.config.trust_proxy:
             forwarded = req.header("x-forwarded-for")
             if forwarded:
@@ -420,6 +427,21 @@ class ChessServer:
             if real:
                 return real.strip()[:64]
         return req.remote
+
+    def device_of(self, req: Request) -> str | None:
+        """The signed device id from the visitor's cookie (server/identity.py), or None."""
+        return self.devices.verify(req.cookies.get(DEVICE_COOKIE))
+
+    def _visitor(self, req: Request) -> tuple[str, str, str | None]:
+        """(address, User-Agent, device id) of a request, for the event log."""
+        return self.client_ip(req), req.header("user-agent"), self.device_of(req)
+
+    def _give_device(self, req: Request, resp: Response) -> Response:
+        """A browser without a (valid) device cookie gets one."""
+        if self.device_of(req) is None:
+            _, value = self.devices.new()
+            resp.set_cookie(DEVICE_COOKIE, value, max_age=DEVICE_TTL, secure=self.config.secure_cookies)
+        return resp
 
     def _user_from_token(self, token: str | None, ip: str | None = None, ua: str | None = None):
         if not token:
@@ -523,7 +545,7 @@ class ChessServer:
         return Response.redirect(location)
 
     async def http_index(self, req: Request) -> Response:
-        return self.static.response("index.html", req)
+        return self._give_device(req, self.static.response("index.html", req))
 
     async def _static_file(self, name: str, req: Request) -> Response:
         return self.static.response(name, req)
@@ -540,14 +562,12 @@ class ChessServer:
                               "puzzles": self.db.count_puzzles(), "version": __version__,
                               "registration": self._registration_open()})
 
-    def _rate_limit_login(self, ip: str) -> None:
-        now = time.time()
-        attempts = self._login_attempts[ip]
-        while attempts and now - attempts[0] > 60:
-            attempts.popleft()
-        if len(attempts) >= 10:
+    def _rate_limit_login(self, req: Request) -> None:
+        """Sign-in and registration attempts per device (or real address); visitors the server cannot
+        tell apart share one larger allowance. Password guessing is also stopped per account."""
+        key = client_key(self.client_ip(req), self.device_of(req))
+        if not self._login_attempts.allow(key, LOGINS_ANONYMOUS if key == "anonymous" else None):
             raise HttpError(429, "слишком много попыток, подождите минуту", "rate_limited")
-        attempts.append(now)
 
     def _recent_failures(self, username: str) -> deque:
         failures = self._login_failures[username.lower()]
@@ -558,13 +578,14 @@ class ChessServer:
 
     def _session_response(self, user, req: Request, status: int = 200) -> Response:
         token = auth.new_token()
-        ip, ua = self.client_ip(req), req.header("user-agent")[:300]
+        ip, ua, device = self._visitor(req)
+        ua = ua[:300]
         self.db.add_token(auth.token_hash(token), user["id"], "session", expires_at=time.time() + SESSION_TTL,
-                          ip=ip, ua=ua)
+                          ip=ip, ua=ua, device=device)
         self.db.update_user(user["id"], last_seen=time.time(), last_ip=ip, last_ua=ua or None)
         resp = Response.json({"user": self.user_json(user, ratings=True, me=True), "token": token}, status)
         resp.set_cookie(SESSION_COOKIE, token, max_age=SESSION_TTL, secure=self.config.secure_cookies)
-        return resp
+        return self._give_device(req, resp)
 
     def _registration_open(self) -> bool:
         return self.config.allow_registration and bool(self.db.get_setting("registration", True))
@@ -574,7 +595,11 @@ class ChessServer:
             raise HttpError(403, "регистрация закрыта", "registration_closed")
         if not self._same_origin(req):
             raise HttpError(403, "cross-origin request", "forbidden")
-        self._rate_limit_login(self.client_ip(req))
+        self._rate_limit_login(req)
+        device = self.device_of(req)
+        if device is not None and self._registrations.count(device) >= REGISTRATIONS_PER_DEVICE:
+            raise HttpError(429, "с этого устройства уже зарегистрировано много аккаунтов, попробуйте завтра",
+                            "rate_limited")
         body = req.json()
         username, password = body.get("username"), body.get("password")
         error = auth.validate_username(username) or auth.validate_password(password)
@@ -588,20 +613,22 @@ class ChessServer:
             user_id = self.db.create_user(username, password_hash, is_admin=self.db.count_admins() == 0)
         except Exception:  # noqa: BLE001 - unique race
             raise HttpError(409, "это имя уже занято", "name_taken") from None
+        if device is not None:
+            self._registrations.allow(device)
         created = self.db.get_user(user_id)
-        self.watch.record("register", created, self.client_ip(req), req.header("user-agent"))
+        self.watch.record("register", created, self.client_ip(req), req.header("user-agent"), device=device)
         return self._session_response(created, req, 201)
 
     async def http_login(self, req: Request) -> Response:
         if not self._same_origin(req):
             raise HttpError(403, "cross-origin request", "forbidden")
-        ip, ua = self.client_ip(req), req.header("user-agent")
-        self._rate_limit_login(ip)
+        ip, ua, device = self._visitor(req)
+        self._rate_limit_login(req)
         body = req.json()
         typed = str(body.get("username", ""))[:60]
         failures = self._recent_failures(typed)
         if len(failures) >= LOGIN_FAILURES_PER_ACCOUNT:
-            self.watch.record("login_failed", None, ip, ua, username=typed, data={"reason": "locked"})
+            self.watch.record("login_failed", None, ip, ua, username=typed, data={"reason": "locked"}, device=device)
             raise HttpError(429, "слишком много неудачных попыток входа в этот аккаунт, попробуйте позже",
                             "rate_limited")
         user = self.db.get_user_by_name(typed)
@@ -609,10 +636,11 @@ class ChessServer:
             auth.verify_password, str(body.get("password", "")), user["password_hash"])
         if not ok:
             reason = "no_user" if user is None else "banned" if user["disabled"] else "password"
-            self.watch.record("login_failed", user, ip, ua, username=typed[:60], data={"reason": reason})
+            self.watch.record("login_failed", user, ip, ua, username=typed[:60], data={"reason": reason},
+                              device=device)
             failures.append(time.time())
             raise HttpError(401, "неверное имя или пароль", "bad_credentials")
-        self.watch.record("login", user, ip, ua)
+        self.watch.record("login", user, ip, ua, device=device)
         return self._session_response(user, req)
 
     async def http_logout(self, req: Request) -> Response:
@@ -622,7 +650,7 @@ class ChessServer:
         if token:
             user = self.db.user_for_token(auth.token_hash(token))
             if user is not None:
-                self.watch.record("logout", user, self.client_ip(req), req.header("user-agent"))
+                self.watch.record("logout", user, *self._visitor(req)[:2], device=self.device_of(req))
             self.db.delete_token_hash(auth.token_hash(token))
         resp = Response.json({"ok": True})
         resp.set_cookie(SESSION_COOKIE, "", max_age=0, secure=self.config.secure_cookies)
@@ -630,7 +658,7 @@ class ChessServer:
 
     async def http_me(self, req: Request) -> Response:
         user, _ = self.request_user(req)
-        return Response.json({"user": self.user_json(user, ratings=True, me=True) if user else None})
+        return self._give_device(req, Response.json({"user": self.user_json(user, ratings=True, me=True) if user else None}))
 
     def _get_user_or_404(self, name: str):
         row = self.db.get_user_by_name(name)
@@ -882,16 +910,17 @@ class ChessServer:
         user = self._require_user(req)
         name = _clean_text(req.json().get("name", ""), 60) or "token"
         token = auth.new_token()
-        ip, ua = self.client_ip(req), req.header("user-agent")[:300]
-        token_id = self.db.add_token(auth.token_hash(token), user["id"], "api", name, ip=ip, ua=ua)
-        self.watch.record("token_create", user, ip, ua, data={"name": name})
+        ip, ua, device = self._visitor(req)
+        ua = ua[:300]
+        token_id = self.db.add_token(auth.token_hash(token), user["id"], "api", name, ip=ip, ua=ua, device=device)
+        self.watch.record("token_create", user, ip, ua, data={"name": name}, device=device)
         return Response.json({"id": token_id, "name": name, "token": token}, 201)
 
     async def http_delete_token(self, req: Request) -> Response:
         user = self._require_user(req)
         if not self.db.delete_token(user["id"], _int(req.params["id"], -1, -1, 1 << 62)):
             raise HttpError(404, "токен не найден", "not_found")
-        self.watch.record("token_delete", user, self.client_ip(req), req.header("user-agent"))
+        self.watch.record("token_delete", user, *self._visitor(req)[:2], device=self.device_of(req))
         return Response.json({"ok": True})
 
     async def http_upgrade_bot(self, req: Request) -> Response:
@@ -901,7 +930,7 @@ class ChessServer:
         if self.db.count_user_games(user["id"]) > 0:
             raise HttpError(400, "в бота можно превратить только аккаунт без сыгранных партий", "has_games")
         self.db.update_user(user["id"], is_bot=1, title="BOT")
-        self.watch.record("bot_upgrade", user, self.client_ip(req), req.header("user-agent"))
+        self.watch.record("bot_upgrade", user, *self._visitor(req)[:2], device=self.device_of(req))
         return Response.json({"ok": True})
 
     async def http_update_profile(self, req: Request) -> Response:
@@ -909,8 +938,8 @@ class ChessServer:
         body = req.json()
         bio = _clean_text(body.get("bio", ""), 400)
         if bio != user["bio"]:
-            self.watch.record("profile", user, self.client_ip(req), req.header("user-agent"),
-                              data={"bio": bio, "was": user["bio"]})
+            self.watch.record("profile", user, *self._visitor(req)[:2], data={"bio": bio, "was": user["bio"]},
+                              device=self.device_of(req))
         self.db.update_user(user["id"], bio=bio)
         return Response.json({"user": self.user_json(self.db.get_user(user["id"]), ratings=True)})
 
@@ -1222,14 +1251,14 @@ class ChessServer:
         user, via = self.request_user(req)
         if via == "cookie" and not self._same_origin(req):
             user = None  # cross-site WebSocket hijacking protection
-        ip = self.client_ip(req)
-        if self._too_many_sockets(ip):
+        ip, device = self.client_ip(req), self.device_of(req)
+        if self._too_many_sockets(ip, device):
             await ws.close(1008, "too many connections")
             return
-        conn = Conn(ws, ip, user, req.header("user-agent")[:300])
+        conn = Conn(ws, ip, user, req.header("user-agent")[:300], device)
         self.hub.add(conn)
         if user is not None:
-            self.watch.connected(user, conn.ip, conn.ua)
+            self.watch.connected(user, conn.ip, conn.ua, conn.device)
         await self._welcome(conn)
         pinger = asyncio.create_task(self._pinger(ws))
         try:
@@ -1251,13 +1280,14 @@ class ChessServer:
                 self.bot_seeks.remove_user(uid)
                 self._lobby_dirty = True
 
-    def _too_many_sockets(self, ip: str) -> bool:
-        """A cap per address. Loopback is exempt: behind a reverse proxy without --trust-proxy every
-        visitor looks like 127.0.0.1, and a cap there would lock everybody out."""
-        try:
-            if ipaddress.ip_address(ip).is_loopback:
-                return False
-        except ValueError:
+    def _too_many_sockets(self, ip: str, device: str | None = None) -> bool:
+        """A cap per device and per real address. Loopback is exempt: behind a tunnel or proxy that does
+        not pass the visitor's address every visitor looks like 127.0.0.1, and a cap there would lock
+        everybody out."""
+        if device is not None and sum(1 for c in self.hub.conns if getattr(c, "device", None) == device) \
+                >= MAX_SOCKETS_PER_IP:
+            return True
+        if is_local(ip):
             return False
         return sum(1 for c in self.hub.conns if c.ip == ip) >= MAX_SOCKETS_PER_IP
 
@@ -1340,7 +1370,7 @@ class ChessServer:
             if user is None:
                 raise GameError("bad_token", "неверный токен")
             self.hub.set_user(conn, user)
-            self.watch.connected(user, conn.ip, conn.ua)
+            self.watch.connected(user, conn.ip, conn.ua, conn.device)
         await self._welcome(conn)
         return None
 
@@ -1486,8 +1516,8 @@ class ChessServer:
                 await self.hub.to_user(ch.challenger_id, {"t": "challengeCanceled", "id": ch.id, "reason": "expired"})
                 await self.hub.to_user(ch.dest_id, {"t": "challengeCanceled", "id": ch.id, "reason": "expired"})
             now = time.time()
-            for ip in [ip for ip, q in self._login_attempts.items() if not q or now - q[-1] > 120]:
-                del self._login_attempts[ip]
+            self._login_attempts.prune()
+            self._registrations.prune()
             for name in [n for n, q in self._login_failures.items() if not q or now - q[-1] > LOGIN_FAILURE_WINDOW]:
                 del self._login_failures[name]
             for user_id in [u for u, q in self._chat_times.items() if not q or now - q[-1] > 60]:

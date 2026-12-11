@@ -40,6 +40,11 @@ def _ms(ts) -> int | None:
     return int(ts * 1000) if ts else None
 
 
+def short_device(device_id: str | None) -> str | None:
+    """Enough of a device id to tell devices apart on the admin pages."""
+    return device_id[:8] if device_id else None
+
+
 def _loads(text):
     try:
         return json.loads(text) if text else None
@@ -92,25 +97,26 @@ class Watch:
     # -- writing
 
     def record(self, kind: str, user=None, ip: str | None = None, ua: str | None = None, username: str | None = None,
-               data: dict | None = None, user_id: int | None = None) -> None:
-        """Append to the event log. `user` is a users row (or None for someone not signed in)."""
+               data: dict | None = None, user_id: int | None = None, device: str | None = None) -> None:
+        """Append to the event log. `user` is a users row (or None for someone not signed in);
+        `device` is the signed device id from the visitor's cookie (server/identity.py)."""
         if user is not None:
             user_id, username = user["id"], user["username"]
         try:
-            self.db.add_event(kind, user_id, username, ip, ua, data)
+            self.db.add_event(kind, user_id, username, ip, ua, data, device)
         except Exception:  # noqa: BLE001 - the log must never break the request that is being logged
             log.exception("could not record event %s", kind)
 
-    def connected(self, user, ip: str, ua: str | None) -> None:
-        """A WebSocket of a signed-in user: noted when the address is new or it was a while ago."""
-        key = (user["id"], ip)
+    def connected(self, user, ip: str, ua: str | None, device: str | None = None) -> None:
+        """A WebSocket of a signed-in user: noted when the address or device is new or it was a while ago."""
+        key = (user["id"], ip, device)
         now = time.monotonic()
         if now - self._seen_connect.get(key, -1e9) < CONNECT_EVENT_EVERY:
             return
         self._seen_connect[key] = now
         if len(self._seen_connect) > 5000:
             self._seen_connect = {k: v for k, v in self._seen_connect.items() if now - v < CONNECT_EVENT_EVERY}
-        self.record("connect", user, ip, ua)
+        self.record("connect", user, ip, ua, device=device)
 
     def audit(self, admin, action: str, target: str | None = None, data: dict | None = None) -> None:
         self.db.add_audit(admin["id"], admin["username"], action, target, data)
@@ -146,7 +152,8 @@ class Watch:
     # -- serialisation
 
     def _conn_json(self, conn) -> dict:
-        return {"id": conn.id, "ip": conn.ip, "device": describe_ua(conn.ua), "since": _ms(conn.connected_at),
+        return {"id": conn.id, "ip": conn.ip, "device": describe_ua(conn.ua), "deviceId": short_device(conn.device),
+                "since": _ms(conn.connected_at),
                 "active": _ms(conn.last_active), "rooms": sorted(r for r in conn.rooms if not r.startswith("dm:"))[:12],
                 "games": sorted(r[5:] for r in conn.rooms if r.startswith("game:"))}
 
@@ -164,7 +171,8 @@ class Watch:
 
     def _event_json(self, e) -> dict:
         return {"id": e["id"], "ts": _ms(e["ts"]), "kind": e["kind"], "user": e["username"], "ip": e["ip"],
-                "device": describe_ua(e["ua"]) if e["ua"] else None, "data": _loads(e["data"])}
+                "device": describe_ua(e["ua"]) if e["ua"] else None, "deviceId": short_device(e["device"]),
+                "data": _loads(e["data"])}
 
     def _game_row_json(self, g) -> dict:
         item = self.s._game_summary(g)
@@ -256,7 +264,8 @@ class Watch:
                               "others": by_ip.get(a["ip"], [])})
         sessions = [{"id": t["id"], "kind": t["kind"], "name": t["name"], "createdAt": _ms(t["created_at"]),
                      "expiresAt": _ms(t["expires_at"]), "lastUsed": _ms(t["last_used"]), "ip": t["ip"],
-                     "lastIp": t["last_ip"], "device": describe_ua(t["last_ua"] or t["ua"])}
+                     "lastIp": t["last_ip"], "device": describe_ua(t["last_ua"] or t["ua"]),
+                     "deviceId": short_device(t["device"])}
                     for t in self.db.user_sessions(row["id"])]
         threads = []
         for t in self.db.user_threads(row["id"]):
@@ -264,9 +273,21 @@ class Watch:
             other = self.db.get_user(int(b) if int(a) == row["id"] else int(a))
             threads.append({"with": other["username"] if other else "?", "count": t["n"], "first": _ms(t["first"]),
                             "last": _ms(t["last"])})
+        device_rows = self.db.user_devices(row["id"])
+        same_device = self.db.accounts_on_devices(row["id"], [d["device"] for d in device_rows])
+        by_device: dict[str, list] = {}
+        for rel in same_device:
+            for dev in (rel["devices"] or "").split(","):
+                by_device.setdefault(dev, []).append(rel["username"])
+        devices = [{"id": short_device(d["device"]), "count": d["n"], "first": _ms(d["first"]), "last": _ms(d["last"]),
+                    "others": by_device.get(d["device"], [])} for d in device_rows]
         users: dict = {}
         data = {
             "user": {**s.user_json(row, ratings=True), **person},
+            "devices": devices,
+            "sameDevice": [{"name": r["username"], "banned": bool(r["disabled"]), "lastSeen": _ms(r["last_seen"]),
+                            "devices": [short_device(d) for d in (r["devices"] or "").split(",")], "count": r["n"]}
+                           for r in same_device],
             "stats": self.db.user_stats(row["id"]),
             "addresses": addresses,
             "related": [{"name": r["username"], "banned": bool(r["disabled"]), "lastSeen": _ms(r["last_seen"]),
