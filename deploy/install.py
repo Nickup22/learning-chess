@@ -1134,6 +1134,23 @@ def backup_restore(opts) -> None:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def status_file_problem(path: str | None = None, gid: int | None = None) -> str | None:
+    """Why the admin page would not see the guard's status file, if it would not."""
+    path = path or B.STATUS_PATH
+    gid = backup_gid() if gid is None else gid
+    try:
+        st = os.stat(path)
+        folder = os.stat(os.path.dirname(path))
+    except FileNotFoundError:
+        return (f"no {path} yet, so the admin page shows backups as off: "
+                "run sudo python3 deploy/install.py backup-guard")
+    if not folder.st_mode & 0o001:
+        return f"{os.path.dirname(path)} is closed to the server (mode {folder.st_mode & 0o777:o}): run backup-on"
+    if not (st.st_gid == gid and st.st_mode & 0o040) and not st.st_mode & 0o004:
+        return f"the server cannot read {path} (owner {st.st_uid}:{st.st_gid}, mode {st.st_mode & 0o777:o}): run backup-guard"
+    return None
+
+
 def backup_status_lines() -> None:
     try:
         env = B.read_env()
@@ -1146,6 +1163,9 @@ def backup_status_lines() -> None:
     active = run(["systemctl", "is-active", B.UNIT], check=False).stdout.strip()
     log(f"backups: {B.UNIT} {active}; bucket {env['CHESSLAB_BACKUP_BUCKET']} at {env['CHESSLAB_BACKUP_ENDPOINT']}")
     status = B.read_status()
+    problem = status_file_problem()
+    if problem:
+        log(f"   {problem}")
     if status:
         size = f"{status['bytes'] / B.GB:.3f} GB" if status.get("bytes") is not None else "unknown"
         checked = datetime.datetime.fromtimestamp(status["checkedAt"]).isoformat(sep=" ", timespec="minutes")
