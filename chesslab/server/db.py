@@ -281,6 +281,16 @@ MIGRATIONS = [
     );
     CREATE INDEX matchmaking_bans_user ON matchmaking_bans(user_id, until);
     """,
+    # 8: profile pictures, redrawn by the server (see server/avatars.py); users.avatar_at tells clients
+    #    whether there is one and when it changed
+    """
+    CREATE TABLE avatars (
+        user_id INTEGER PRIMARY KEY,
+        png BLOB NOT NULL,
+        updated_at REAL NOT NULL
+    );
+    ALTER TABLE users ADD COLUMN avatar_at REAL;
+    """,
 ]
 
 
@@ -698,6 +708,23 @@ class Database:
                WHERE x.user_id = ? AND y.user_id = ? AND x.device IS NOT NULL AND x.ts > ? AND y.ts > ?
                  AND x.kind != 'login_failed' AND y.kind != 'login_failed' LIMIT 1""",
             (a, b, since, since)) is not None
+
+    # -- avatars -----------------------------------------------------------------
+
+    def set_avatar(self, user_id: int, png: bytes | None) -> None:
+        now = time.time()
+        with self.transaction():
+            if png is None:
+                self.conn.execute("DELETE FROM avatars WHERE user_id = ?", (user_id,))
+                self.conn.execute("UPDATE users SET avatar_at = NULL WHERE id = ?", (user_id,))
+            else:
+                self.conn.execute("INSERT INTO avatars (user_id, png, updated_at) VALUES (?,?,?) "
+                                  "ON CONFLICT(user_id) DO UPDATE SET png = excluded.png, "
+                                  "updated_at = excluded.updated_at", (user_id, png, now))
+                self.conn.execute("UPDATE users SET avatar_at = ? WHERE id = ?", (now, user_id))
+
+    def get_avatar(self, user_id: int):
+        return self._one("SELECT png, updated_at FROM avatars WHERE user_id = ?", (user_id,))
 
     # -- fair play ---------------------------------------------------------------
 

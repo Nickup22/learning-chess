@@ -137,6 +137,7 @@ async function dossier(body, name, ctx) {
             u.banned ? h('button', { class: 'btn btn-secondary btn-small', onclick: unban }, tr('Разблокировать'))
               : h('button', { class: 'btn btn-danger btn-small', onclick: ban }, tr('Заблокировать')),
             h('button', { class: 'btn btn-secondary btn-small', onclick: kick }, tr('Вывести из аккаунта')),
+            u.avatar ? h('button', { class: 'btn btn-secondary btn-small', onclick: () => act(() => api('DELETE', `/api/admin/users/${encodeURIComponent(name)}/avatar`), tr('Аватар убран')) }, tr('Убрать аватар')) : null,
           ])),
       h('div', { class: 'stat-grid' },
         stat(tr('Зарегистрирован'), fmtTime(u.createdAt)),
