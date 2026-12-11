@@ -43,26 +43,37 @@ class BackupMonitor:
         self._next_check = 0.0
 
     def read(self) -> dict | None:
-        """The guard's status file, re-read only when it changed."""
+        """The guard's status file, re-read only when it changed. None when there is no file (backups off).
+        A file that is there but cannot be read gives {"_problem": why}, so the page does not say "off"."""
         try:
             st = os.stat(self.path)
-        except OSError:
+        except FileNotFoundError:
             self._cache = None
             return None
+        except OSError as exc:
+            self._cache = None
+            return {"_problem": f"the server cannot read {self.path}: {exc.strerror or exc}"}
         key = (st.st_mtime, st.st_size)
         if self._cache is None or self._cache[:2] != key:
             try:
                 with open(self.path, encoding="utf-8") as fh:
                     data = json.load(fh) if st.st_size < 65536 else None
-            except (OSError, ValueError):
-                data = None
-            self._cache = (*key, data if isinstance(data, dict) else None)
+                if not isinstance(data, dict):
+                    data = {"_problem": f"{self.path} is not a status file"}
+            except OSError as exc:
+                data = {"_problem": f"the server cannot read {self.path}: {exc.strerror or exc}"}
+            except ValueError:
+                data = {"_problem": f"{self.path} is not a status file"}
+            self._cache = (*key, data)
         return self._cache[2]
 
     def to_json(self, now: float | None = None) -> dict:
         data = self.read()
         if data is None:
             return {"enabled": False}
+        if "_problem" in data:
+            log.warning("backup status: %s", data["_problem"])
+            return {"enabled": True, "level": "error", "error": data["_problem"]}
         now = time.time() if now is None else now
         checked = data.get("checkedAt")
         stale = not isinstance(checked, (int, float)) or now - checked > STALE_AFTER

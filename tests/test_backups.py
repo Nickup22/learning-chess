@@ -11,6 +11,7 @@ import shutil
 import sqlite3
 import stat
 import subprocess
+import unittest.mock
 import tarfile
 import tempfile
 import time
@@ -470,7 +471,20 @@ class MonitorTest(TmpCase):
         self.assertEqual(mon.to_json(now=1000.0 + 4 * 3600)["level"], "stale")
         with open(mon.path, "w") as fh:
             fh.write("not json")
-        self.assertEqual(mon.to_json(now=1100.0), {"enabled": False})
+        data = mon.to_json(now=1100.0)
+        self.assertEqual((data["enabled"], data["level"]), (True, "error"))
+        self.assertIn("not a status file", data["error"])
+
+    def test_unreadable_file_is_an_error_not_off(self):
+        mon, _ = self.monitor()
+        self.write(mon)
+
+        def denied(*args, **kwargs):
+            raise PermissionError(13, "Permission denied")
+        with unittest.mock.patch("builtins.open", denied):
+            data = mon.to_json(now=1100.0)
+        self.assertEqual((data["enabled"], data["level"]), (True, "error"))
+        self.assertIn("cannot read", data["error"])
 
     def test_one_event_per_change(self):
         mon, events = self.monitor()
@@ -506,3 +520,17 @@ class AdminStatusTest(ServerTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StatusFileProblemTest(TmpCase):
+    def test_problems(self):
+        path = os.path.join(self.tmp, "status.json")
+        self.assertIn("backup-guard", install.status_file_problem(path, gid=12345))
+        with open(path, "w") as fh:
+            fh.write("{}")
+        os.chmod(self.tmp, 0o755)
+        os.chmod(path, 0o640)
+        self.assertIn("cannot read", install.status_file_problem(path, gid=os.stat(path).st_gid + 1))
+        self.assertIsNone(install.status_file_problem(path, gid=os.stat(path).st_gid))
+        os.chmod(self.tmp, 0o750)
+        self.assertIn("closed", install.status_file_problem(path, gid=os.stat(path).st_gid))
