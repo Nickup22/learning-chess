@@ -315,6 +315,8 @@ class TournamentDirector:
                 raise GameError("too_many_tournaments",
                                 f"не больше {MAX_TOURNAMENTS_PER_USER} открытых турниров на аккаунт")
         tc = TimeControl.parse(tc_value)
+        if tc is not None and tc.correspondence:
+            raise GameError("bad_time_control", "турниры движков не бывают заочными")
         name = (name or "").strip()[:60] or f"Турнир движков · {KIND_NAMES[kind]}"
         rounds = max(1, min(int(rounds or 1), 50))
         concurrency = max(1, min(int(concurrency or 1), 8))

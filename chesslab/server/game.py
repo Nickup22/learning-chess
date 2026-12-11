@@ -15,6 +15,18 @@ from ..rating import perf_for_time_control
 # repetition, fifty, insufficient, imported.
 FINISHED_DRAW_STATUSES = {"stalemate", "draw", "repetition", "fifty", "insufficient"}
 FIRST_MOVE_TIMEOUT = 30.0  # seconds to make the first move before the game is aborted
+# Correspondence (заочные) games: days per move instead of a clock.
+CORRESPONDENCE_DAYS = (1, 3, 7, 14)
+DEFAULT_CORRESPONDENCE_DAYS = 3
+DAY = 86400.0
+# After a restart the side to move gets at least this long: nobody could move while the server was down.
+CORRESPONDENCE_RESTART_GRACE = 12 * 3600.0
+
+
+def wall_time() -> float:
+    """Wall clock for correspondence deadlines: unlike time.monotonic() it survives a restart.
+    Tests replace it to jump days ahead."""
+    return time.time()
 
 
 class GameError(Exception):
@@ -26,14 +38,37 @@ class GameError(Exception):
 
 @dataclass(frozen=True)
 class TimeControl:
-    base: int  # seconds
-    inc: int   # seconds
+    base: int      # seconds
+    inc: int       # seconds
+    days: int = 0  # correspondence: days per move (base and inc are 0 then)
+
+    @staticmethod
+    def daily(days) -> "TimeControl":
+        """A correspondence time control: one of CORRESPONDENCE_DAYS days per move."""
+        if isinstance(days, bool):
+            days = None
+        try:
+            days = int(days)
+        except (TypeError, ValueError):
+            days = None
+        if days not in CORRESPONDENCE_DAYS:
+            raise GameError("bad_time_control", "заочная партия: 1, 3, 7 или 14 дней на ход")
+        return TimeControl(0, 0, days)
 
     @staticmethod
     def parse(value) -> "TimeControl | None":
-        """'5+3' (minutes + seconds), '1/2+0', {'base': 300, 'inc': 3}; None/'-'/'unlimited' -> no clock."""
+        """'5+3' (minutes + seconds), '1/2+0', {'base': 300, 'inc': 3}; None/'-'/'unlimited' -> no clock;
+        '3d', {'days': 3} or 'correspondence' (3 days) -> correspondence."""
         if value in (None, "", "-", "unlimited", "none"):
             return None
+        if value in ("correspondence", "daily"):
+            return TimeControl.daily(DEFAULT_CORRESPONDENCE_DAYS)
+        if isinstance(value, dict) and "days" in value:
+            return TimeControl.daily(value.get("days"))
+        if isinstance(value, str):
+            m = re.match(r"^\s*(\d{1,3})\s*d\s*$", value, re.IGNORECASE)
+            if m:
+                return TimeControl.daily(m.group(1))
         if isinstance(value, dict):
             try:
                 base, inc = int(value.get("base", 0)), int(value.get("inc", 0))
@@ -57,17 +92,51 @@ class TimeControl:
         return TimeControl(base, inc)
 
     @property
+    def correspondence(self) -> bool:
+        return self.days > 0
+
+    @property
+    def per_move(self) -> float:
+        """Seconds per move of a correspondence game."""
+        return self.days * DAY
+
+    @property
+    def sort_key(self) -> float:
+        """Rough length of the game in seconds, to list fast games first."""
+        return self.per_move * 40 if self.days else self.base + 40 * self.inc
+
+    @property
     def name(self) -> str:
+        if self.days:
+            return f"{self.days}d"
         minutes = self.base / 60
         text = str(int(minutes)) if minutes == int(minutes) else {0.25: "¼", 0.5: "½", 0.75: "¾"}.get(minutes, f"{minutes:g}")
         return f"{text}+{self.inc}"
 
     @property
     def perf(self) -> str:
+        if self.days:
+            return "correspondence"
         return perf_for_time_control(self.base, self.inc)
 
+    @property
+    def pgn(self) -> str:
+        """PGN TimeControl tag: 'base+inc', or '1/seconds' (one move per period) for correspondence."""
+        return f"1/{int(self.per_move)}" if self.days else f"{self.base}+{self.inc}"
+
     def to_json(self) -> dict:
-        return {"base": self.base, "inc": self.inc, "name": self.name}
+        data = {"base": self.base, "inc": self.inc, "name": self.name}
+        if self.days:
+            data["days"] = self.days
+        return data
+
+
+def tc_from_row(row) -> TimeControl | None:
+    """The time control stored with a game (correspondence games keep tc_base empty)."""
+    days = row["tc_days"] if "tc_days" in row.keys() else None
+    if days:
+        return TimeControl(0, 0, days)
+    return TimeControl(row["tc_base"], row["tc_inc"]) if row["tc_base"] is not None else None
 
 
 @dataclass
@@ -114,9 +183,11 @@ class LiveGame:
         self.fens: list[str] = [self.initial_fen]
         self.moves: list[str] = []
         self.sans: list[str] = []
-        self.clock = [tc.base * 1000, tc.base * 1000] if tc else None
+        self.clock = [tc.base * 1000, tc.base * 1000] if tc and not tc.days else None
         self.clock_log: list[int] = []
         self.turn_started = time.monotonic()
+        # Correspondence: wall-clock time (time.time()) by which the side to move must move.
+        self.move_deadline: float | None = wall_time() + tc.per_move if tc and tc.days else None
         self.status = "started"
         self.result = "*"
         self.winner: int | None = None
@@ -166,6 +237,10 @@ class LiveGame:
         return None
 
     @property
+    def correspondence(self) -> bool:
+        return self.tc is not None and self.tc.correspondence
+
+    @property
     def clock_running(self) -> bool:
         return self.clock is not None and self.ply >= 2 and self.status == "started"
 
@@ -181,11 +256,27 @@ class LiveGame:
         """Monotonic time at which the side to move flags (or must make a first move)."""
         if self.status != "started":
             return None
+        if self.move_deadline is not None:
+            return time.monotonic() + (self.move_deadline - wall_time())
         if self.clock_running:
             return self.turn_started + self.clock[self.turn] / 1000
         if self.ply < 2 and self.tc is not None:
             return self.turn_started + FIRST_MOVE_TIMEOUT
         return None
+
+    def overdue(self) -> bool:
+        """A correspondence game whose side to move let the deadline pass."""
+        return self.move_deadline is not None and self.status == "started" and wall_time() >= self.move_deadline
+
+    def ensure_time_left(self, seconds: float) -> bool:
+        """Correspondence: give the side to move at least `seconds` (after a restart). True if changed."""
+        if self.move_deadline is None or self.status != "started":
+            return False
+        least = wall_time() + seconds
+        if self.move_deadline >= least:
+            return False
+        self.move_deadline = least
+        return True
 
     def legal_moves(self) -> list[str]:
         if self.status != "started":
@@ -207,6 +298,8 @@ class LiveGame:
             move = self.board.parse_move(text)
         except IllegalMoveError as exc:
             raise GameError("illegal_move", str(exc)) from None
+        if self.overdue():
+            return "flag", None
         if self.clock_running:
             left = self.clock[color] - (now - self.turn_started) * 1000
             if left <= 0:
@@ -224,6 +317,8 @@ class LiveGame:
             self.draw_offer = None
         self.takeback_offer = None
         self.turn_started = now
+        if self.move_deadline is not None:
+            self.move_deadline = wall_time() + self.tc.per_move
         return "ok", self.board.outcome(claim_draw=True)
 
     def undo(self, plies: int, now: float | None = None) -> None:
@@ -240,6 +335,8 @@ class LiveGame:
             if self.clock_log:
                 self.clock_log.pop()
         self.turn_started = now or time.monotonic()
+        if self.move_deadline is not None:
+            self.move_deadline = wall_time() + self.tc.per_move
         self.draw_offer = None
         self.takeback_offer = None
 
@@ -264,6 +361,12 @@ class LiveGame:
         return {"white": self.remaining(WHITE, now), "black": self.remaining(BLACK, now),
                 "running": self.clock_running}
 
+    def deadline_ms(self) -> int | None:
+        """Correspondence: when the side to move runs out of time, in ms since the epoch (for clients)."""
+        if self.move_deadline is None or self.status != "started":
+            return None
+        return int(self.move_deadline * 1000)
+
     def to_json(self, now: float | None = None) -> dict:
         return {
             "id": self.id,
@@ -281,6 +384,7 @@ class LiveGame:
             "turn": color_name(self.turn),
             "check": self.board.is_check(),
             "clock": self.clock_json(now),
+            "deadline": self.deadline_ms(),
             "status": self.status,
             "result": self.result,
             "winner": color_name(self.winner),
@@ -301,7 +405,8 @@ class LiveGame:
             "white_name": self.white.name, "black_name": self.black.name,
             "white_rating": self.white.rating, "black_rating": self.black.rating,
             "rated": int(self.rated), "perf": self.perf,
-            "tc_base": self.tc.base if self.tc else None, "tc_inc": self.tc.inc if self.tc else None,
+            "tc_base": self.tc.base if self.clock else None, "tc_inc": self.tc.inc if self.clock else None,
+            "tc_days": self.tc.days if self.correspondence else None, "deadline": self.move_deadline,
             "initial_fen": self.initial_fen, "moves": " ".join(self.moves),
             "clock_log": " ".join(map(str, self.clock_log)),
             "clock_white": self.clock[WHITE] if self.clock else None,
@@ -315,7 +420,7 @@ class LiveGame:
 
     @classmethod
     def from_row(cls, row, white: Player, black: Player) -> "LiveGame":
-        tc = TimeControl(row["tc_base"], row["tc_inc"]) if row["tc_base"] is not None else None
+        tc = tc_from_row(row)
         game = cls(row["id"], white, black, tc, bool(row["rated"]), row["initial_fen"], row["created_at"],
                    row_extra(row))
         for uci in (row["moves"] or "").split():
@@ -325,8 +430,10 @@ class LiveGame:
             game.moves.append(uci)
             game.fens.append(game.board.fen())
         game.clock_log = [int(x) for x in (row["clock_log"] or "").split()]
-        if tc is not None:
+        if game.clock is not None:
             game.clock = [row["clock_white"], row["clock_black"]]
+        if game.correspondence and row["deadline"]:
+            game.move_deadline = row["deadline"]
         game.turn_started = time.monotonic()
         return game
 
@@ -356,7 +463,7 @@ def row_to_json(row, analysis: dict | None = None) -> dict:
         sans.append(board.san(move))
         board.push(move)
         fens.append(board.fen())
-    tc = TimeControl(row["tc_base"], row["tc_inc"]) if row["tc_base"] is not None else None
+    tc = tc_from_row(row)
     winner = {"1-0": "white", "0-1": "black"}.get(row["result"])
     diff = None
     if row["white_diff"] is not None:
@@ -379,7 +486,8 @@ def row_to_json(row, analysis: dict | None = None) -> dict:
         "turn": color_name(board.turn),
         "check": board.is_check(),
         "clock": ({"white": row["clock_white"], "black": row["clock_black"], "running": False}
-                  if tc else None),
+                  if tc and not tc.days else None),
+        "deadline": None,
         "clockLog": [int(x) for x in (row["clock_log"] or "").split()],
         "status": row["status"],
         "result": row["result"],
@@ -408,7 +516,8 @@ def row_to_pgn(row, site: str = "", analysis: dict | None = None, event: str | N
         headers = json.loads(row["headers"])
     else:
         created = time.gmtime(row["created_at"])
-        tc = f"{row['tc_base']}+{row['tc_inc']}" if row["tc_base"] is not None else "-"
+        tc_value = tc_from_row(row)
+        tc = tc_value.pgn if tc_value else "-"
         perf = (row["perf"] or "").capitalize()
         headers = {
             "Event": f"{'Rated' if row['rated'] else 'Casual'} {perf} game",

@@ -11,6 +11,7 @@ from .game import TimeControl
 
 MAX_SEEKS_PER_USER = 3
 CHALLENGE_TTL = 600.0  # seconds
+CORRESPONDENCE_CHALLENGE_TTL = 3 * 86400.0  # a friend may only look in once a day (kept in memory only)
 
 
 @dataclass
@@ -116,7 +117,7 @@ class SeekPool:
         return pairs
 
     def to_json(self) -> list[dict]:
-        return [s.to_json() for s in sorted(self.seeks.values(), key=lambda s: (s.tc.base if s.tc else 1e9, s.created))]
+        return [s.to_json() for s in sorted(self.seeks.values(), key=lambda s: (s.tc.sort_key if s.tc else 1e12, s.created))]
 
 
 @dataclass
@@ -139,7 +140,8 @@ class Challenge:
 
     @property
     def expired(self) -> bool:
-        return time.time() - self.created > CHALLENGE_TTL
+        ttl = CORRESPONDENCE_CHALLENGE_TTL if self.tc is not None and self.tc.correspondence else CHALLENGE_TTL
+        return time.time() - self.created > ttl
 
     def to_json(self) -> dict:
         return {"id": self.id,

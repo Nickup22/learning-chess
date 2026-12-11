@@ -291,6 +291,12 @@ MIGRATIONS = [
     );
     ALTER TABLE users ADD COLUMN avatar_at REAL;
     """,
+    # correspondence games: days per move, and the wall-clock time (epoch seconds) by which the side to
+    # move must move, so the deadline survives a restart (tc_base stays empty: older code sees no clock)
+    """
+    ALTER TABLE games ADD COLUMN tc_days INTEGER;
+    ALTER TABLE games ADD COLUMN deadline REAL;
+    """,
 ]
 
 

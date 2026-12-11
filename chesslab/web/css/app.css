@@ -378,6 +378,7 @@ table.table { width: 100%; border-collapse: collapse; font-size: .92rem; }
 .clock.running { background: #f1eee6; color: #1d1b18; }
 .clock.low.running { background: var(--danger); color: #fff; }
 .clock.none { display: none; }
+.clock.daily { font-size: 1rem; min-width: 0; white-space: nowrap; }
 .eval-bar { width: 14px; border-radius: 4px; overflow: hidden; background: #403c37; position: relative; flex: none; }
 .eval-bar .white-part { position: absolute; left: 0; right: 0; bottom: 0; background: #f1eee6; transition: height .4s ease; }
 .eval-bar .eval-text { position: absolute; left: 0; right: 0; font-size: 9px; font-weight: 900; text-align: center; writing-mode: vertical-rl; transform: rotate(180deg); padding: 3px 0; }
@@ -471,6 +472,7 @@ table.table { width: 100%; border-collapse: collapse; font-size: .92rem; }
 .tc-btn:hover { background: rgba(0,0,0,.35); }
 .tc-btn.on { background: var(--accent); color: #fff; box-shadow: 0 3px 0 var(--accent-dark); }
 .tc-btn.on small { color: rgba(255,255,255,.85); }
+.tc-btn.tc-daily { grid-column: 1 / -1; min-height: 48px; flex-direction: row; gap: 10px; font-size: 1.05rem; }
 .quick-cards { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .quick-card { background: var(--surface); border-radius: 16px; padding: 14px; display: flex; flex-direction: column; gap: 6px; min-height: 112px; cursor: pointer; border: 0; text-align: left; color: var(--text); }
 .quick-card:hover { background: var(--surface-2); }

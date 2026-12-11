@@ -5,21 +5,27 @@ import { miniBoard } from '../board.js';
 import { icon } from '../icons.js';
 import { api } from '../net.js';
 import { app } from '../state.js';
-import { h, fill, sheet, segmented, toast, toggle, avatar, playerName, TIME_CONTROLS, empty, tcLabel } from '../ui.js';
+import {
+  h, fill, sheet, segmented, toast, toggle, avatar, playerName, TIME_CONTROLS, empty, tcLabel, tcDays, deadlineText,
+  CORRESPONDENCE_DAYS,
+} from '../ui.js';
 import { localeTag, tr } from '../i18n.js';
 
 let lastTc = localStorage.getItem('chesslab.tc') || '5+0';
 let lastLobby = null;            // the newest lobby snapshot: open seeks, people online
 const LONELY_AFTER = 25;         // seconds of searching before the "not enough players" hint
+// Quick play offers one correspondence control, so the few people looking for one find each other.
+const QUICK_DAILY = '3d';
 
 export async function render(main, params, ctx) {
   ctx.title(tr('Играть'));
   let rated = localStorage.getItem('chesslab.rated') !== '0';
   const tcGrid = h('div', { class: 'tc-grid' });
-  const renderTc = () => fill(tcGrid, TIME_CONTROLS.map(([tc, kind]) =>
-    h('button', { class: 'tc-btn ' + (tc === lastTc ? 'on' : ''), type: 'button',
-      onclick: () => { lastTc = tc; localStorage.setItem('chesslab.tc', tc); renderTc(); } },
-    tc, h('small', {}, kind))));
+  const tcButton = (tc, label, kind, cls = '') => h('button', { class: `tc-btn ${cls} ${tc === lastTc ? 'on' : ''}`, type: 'button',
+    onclick: () => { lastTc = tc; localStorage.setItem('chesslab.tc', tc); renderTc(); } },
+  label, h('small', {}, kind));
+  const renderTc = () => fill(tcGrid, TIME_CONTROLS.map(([tc, kind]) => tcButton(tc, tc, kind)),
+    tcButton(QUICK_DAILY, tcLabel({ name: QUICK_DAILY }), tr('Заочная: ход когда удобно'), 'tc-daily'));
   renderTc();
 
   const onlineLine = h('div', { class: 'muted', style: { fontSize: '.85rem', marginTop: '-4px', marginBottom: '6px' } });
@@ -44,19 +50,26 @@ export async function render(main, params, ctx) {
   main.append(banNotice() || '', h('div', { class: 'hero' }, playCard, quick), gamesBox, seeksBox, liveBox);
 
   const renderGames = () => {
-    const games = myGames().filter((g) => g.status === 'started');
+    const colorOf = (g) => (g.white.id === app.me.id ? 'white' : 'black');
+    // Games waiting for my move first, the most urgent correspondence deadline first among them.
+    const games = myGames().filter((g) => g.status === 'started').sort((a, b) =>
+      (b.turn === colorOf(b)) - (a.turn === colorOf(a)) || (a.deadline || 0) - (b.deadline || 0));
     if (!games.length) { gamesBox.replaceChildren(); return; }
-    fill(gamesBox, h('div', { class: 'section-title' }, tr('Ваши партии')),
-      h('div', { class: 'card list' }, games.map((g) => {
-        const color = g.white.id === app.me.id ? 'white' : 'black';
-        const opp = color === 'white' ? g.black : g.white;
-        const mine = g.turn === color;
-        return h('a', { class: 'list-item', href: `#/game/${g.id}` },
-          h('div', { style: { width: '54px' } }, miniBoard(g.fen, { orientation: color })),
-          h('div', { class: 'grow' }, h('div', { class: 'title' }, playerName(opp, { link: false })),
-            h('div', { class: 'sub' }, tcLabel(g.tc))),
-          mine ? h('span', { class: 'chip chip-accent' }, tr('Ваш ход')) : h('span', { class: 'chip' }, tr('Ход соперника')));
-      })));
+    const waiting = games.filter((g) => g.turn === colorOf(g)).length;
+    fill(gamesBox, h('div', { class: 'section-title' }, tr('Ваши партии'),
+      waiting && games.length > 1 ? h('span', { class: 'chip chip-accent', style: { marginLeft: '8px' } }, tr('ждут вашего хода: {n}', { n: waiting })) : null),
+    h('div', { class: 'card list' }, games.map((g) => {
+      const color = colorOf(g);
+      const opp = color === 'white' ? g.black : g.white;
+      const mine = g.turn === color;
+      const daily = tcDays(g.tc) > 0;
+      const sub = daily && g.deadline ? `${tcLabel(g.tc)} · ${deadlineText(g.deadline)}` : tcLabel(g.tc);
+      return h('a', { class: 'list-item', href: `#/game/${g.id}` },
+        h('div', { style: { width: '54px' } }, miniBoard(g.fen, { orientation: color })),
+        h('div', { class: 'grow' }, h('div', { class: 'title' }, daily ? [icon('mail'), ' '] : null, playerName(opp, { link: false })),
+          h('div', { class: 'sub' }, sub)),
+        mine ? h('span', { class: 'chip chip-accent' }, tr('Ваш ход')) : h('span', { class: 'chip' }, tr('Ход соперника')));
+    })));
   };
 
   const renderLobby = (lobby) => {
@@ -81,10 +94,12 @@ export async function render(main, params, ctx) {
 
   ctx.on('ongoing', renderGames);
   ctx.on('gameMove', renderGames);
+  ctx.on('gameEnd', () => setTimeout(renderGames, 0));
+  const refresh = setInterval(renderGames, 60000);   // time left of correspondence games
   ctx.on('lobby', renderLobby);
   ctx.onOpen(() => app.socket.send({ t: 'subscribe', room: 'lobby' }));
   renderGames();
-  return () => app.socket.send({ t: 'unsubscribe', room: 'lobby' });
+  return () => { clearInterval(refresh); app.socket.send({ t: 'unsubscribe', room: 'lobby' }); };
 }
 
 function quickCard(cls, ic, title, text, onclick) {
@@ -155,7 +170,10 @@ async function seek(ctx, tc, rated) {
     close = sheet(null, h('div', { class: 'searching' },
       h('div', { class: 'pulse' }, icon('search')),
       h('h3', {}, tr('Ищем соперника')),
-      h('div', { class: 'muted' }, `${tc} · ${rated ? tr('рейтинговая') : tr('товарищеская')}`), timer, hint),
+      h('div', { class: 'muted' }, `${tcLabel({ name: tc })} · ${rated ? tr('рейтинговая') : tr('товарищеская')}`), timer,
+      tcDays({ name: tc }) ? h('div', { class: 'muted', style: { marginTop: '8px' } },
+        tr('Заочная партия: на каждый ход несколько дней, можно уходить с сайта и играть несколько партий сразу.')) : null,
+      hint),
     [[tr('Отменить'), () => {}, 'secondary']], {
       // closing the search in any way (button, cross, tap outside) withdraws the seek
       onclose: () => {
@@ -172,7 +190,7 @@ async function seek(ctx, tc, rated) {
 // A link to the site for a friend: they sign up or sign in, and the open seek is on the home page.
 async function invite(tc) {
   const url = `${location.origin}/`;
-  const text = tr('Сыграем в шахматы? Открой {url}, войди и прими мою заявку {tc} от {name} на главной.', { url, tc, name: app.me.name });
+  const text = tr('Сыграем в шахматы? Открой {url}, войди и прими мою заявку {tc} от {name} на главной.', { url, tc: tcLabel({ name: tc }), name: app.me.name });
   if (navigator.share) {
     try { await navigator.share({ title: 'ChessLab', text, url }); return; } catch (err) { if (err && err.name === 'AbortError') return; }
   }
@@ -191,7 +209,7 @@ async function acceptSeek(s) {
 
 export function friendDialog(name = '') {
   if (needLogin()) return;
-  let tc = '10+0', color = 'random', rated = false;
+  let tc = '10+0', days = 3, kind = 'live', color = 'random', rated = false;
   const input = h('input', { type: 'search', placeholder: tr('Имя игрока'), value: name, autocomplete: 'off' });
   const suggestions = h('div', { class: 'list' });
   input.addEventListener('input', async () => {
@@ -203,10 +221,20 @@ export function friendDialog(name = '') {
         avatar(u.name, { bot: u.bot, size: 'small' }), h('div', { class: 'grow title' }, u.name),
         u.online ? h('span', { class: 'online-dot' }) : null)));
   });
+  // Live: a clock; correspondence: days per move, the game can wait while you are away.
+  const tcRow = h('div');
+  const renderTcRow = () => fill(tcRow, kind === 'live'
+    ? h('label', { class: 'field' }, tr('Контроль времени'),
+      segmented([['3+2', '3+2'], ['5+3', '5+3'], ['10+0', '10+0'], ['15+10', '15+10'], ['-', '∞']], tc, (v) => { tc = v; }))
+    : h('label', { class: 'field' }, tr('Дней на ход'),
+      segmented(CORRESPONDENCE_DAYS.map((d) => [d, tr('{n} дн.', { n: d })]), days, (v) => { days = v; }),
+      h('small', { class: 'muted' }, tr('Ходите когда удобно: сайт можно закрыть, партия подождёт. Не успели к сроку — поражение.'))));
+  renderTcRow();
   sheet(tr('Вызов на партию'), h('div', { class: 'form' },
     input, suggestions,
-    h('label', { class: 'field' }, tr('Контроль времени'),
-      segmented([['3+2', '3+2'], ['5+3', '5+3'], ['10+0', '10+0'], ['15+10', '15+10'], ['-', '∞']], tc, (v) => { tc = v; })),
+    h('label', { class: 'field' }, tr('Вид партии'),
+      segmented([['live', tr('С часами')], ['daily', tr('Заочная')]], kind, (v) => { kind = v; renderTcRow(); })),
+    tcRow,
     h('label', { class: 'field' }, tr('Мой цвет'),
       segmented([['white', tr('Белые')], ['random', tr('Любой')], ['black', tr('Чёрные')]], color, (v) => { color = v; })),
     toggle(tr('Рейтинговая'), rated, (v) => { rated = v; })),
@@ -214,7 +242,8 @@ export function friendDialog(name = '') {
     const to = input.value.trim();
     if (!to) return false;
     try {
-      await app.socket.request({ t: 'challenge', to, tc: tc === '-' ? null : tc, color, rated });
+      const value = kind === 'daily' ? { days } : (tc === '-' ? null : tc);
+      await app.socket.request({ t: 'challenge', to, tc: value, color, rated });
       toast(tr('Вызов отправлен: {to}', { to }), { kind: 'success' });
       return true;
     } catch (err) {
