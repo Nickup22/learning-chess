@@ -591,10 +591,21 @@ def redact(text: str, env: dict) -> str:
     return text
 
 
+def is_error_line(line: str) -> bool:
+    """A Litestream log line that reports a real failure. Lines carry level=INFO/WARN/ERROR; a WARN such as
+    "init: cannot determine last wal position, clearing generation" (an empty WAL after the server restarted)
+    is normal and Litestream carries on with a new generation, so only ERROR counts. A line without a level
+    (a crash, systemd's own messages) counts when it says error."""
+    low = line.lower()
+    if "level=" in low:
+        return "level=error" in low
+    return "error" in low or "failed" in low
+
+
 def last_log_error(run, env: dict) -> str | None:
     """The newest Litestream line of the last hour that reports an error, if any."""
     out = run(["journalctl", "-u", UNIT, "--since", "-1h", "-o", "cat", "--no-pager", "-n", "300"], check=False)
-    lines = [ln for ln in (out.stdout or "").splitlines() if "error" in ln.lower()]
+    lines = [ln for ln in (out.stdout or "").splitlines() if is_error_line(ln)]
     return redact(lines[-1].strip(), env)[:300] if lines else None
 
 

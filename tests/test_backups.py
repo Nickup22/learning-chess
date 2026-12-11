@@ -543,3 +543,15 @@ class StatusFileModeTest(TmpCase):
         os.chmod(path, 0o600)       # an older install, or a hand edit: the next write opens it again
         B.write_status(B.assess(2, None, None, "active", False, 1001.0), path=path)
         self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o644)
+
+
+class LogLineTest(unittest.TestCase):
+    def test_only_errors_count(self):
+        warn = ('time=2026-12-11T12:52:47.951+01:00 level=WARN msg="init: cannot determine last wal position, '
+                'clearing generation" db=/var/lib/chesslab/chesslab.sqlite3 error="primary wal header: EOF"')
+        self.assertFalse(B.is_error_line(warn))
+        self.assertFalse(B.is_error_line('time=x level=INFO msg="snapshot written" db=/x'))
+        self.assertTrue(B.is_error_line('time=x level=ERROR msg="sync error" error="AccessDenied"'))
+        self.assertTrue(B.is_error_line("chesslab-backup.service: Failed with result 'exit-code'."))
+        run = lambda *a, **k: types.SimpleNamespace(stdout=warn + "\n")
+        self.assertIsNone(B.last_log_error(run, {}))
